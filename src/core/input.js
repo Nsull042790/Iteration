@@ -57,6 +57,11 @@ class InputHandler {
         this.jumpBuffer = 0;
         this.jumpBufferMax = GAME_CONFIG.PLAYER.JUMP_BUFFER;
 
+        // The same grace window for combat actions: a press that lands a
+        // little early (mid-swing, on cooldown, during hit-stop) still counts
+        this.actionBufferMax = 10;
+        this.actionBuffers = { attack: 0, dash: 0, special: 0, click: 0 };
+
         this._setupListeners();
     }
 
@@ -84,6 +89,7 @@ class InputHandler {
         window.addEventListener('blur', () => {
             this.keys = {};
             this.previousKeys = {};
+            this.clearBuffers();
             this.mouse.leftDown = false;
             this.mouse.rightDown = false;
         });
@@ -123,9 +129,10 @@ class InputHandler {
     }
 
     /**
-     * Update input state - call once per frame at start of update
+     * Update input state - call once per frame at start of update.
+     * While frozen (hit-stop) new presses are buffered but nothing expires.
      */
-    update() {
+    update(frozen = false) {
         // Calculate just pressed/released for keyboard
         this.justPressed = {};
         this.justReleased = {};
@@ -166,8 +173,20 @@ class InputHandler {
         // Update jump buffer
         if (this.isActionJustPressed('jump')) {
             this.jumpBuffer = this.jumpBufferMax;
-        } else if (this.jumpBuffer > 0) {
+        } else if (this.jumpBuffer > 0 && !frozen) {
             this.jumpBuffer--;
+        }
+
+        // Update combat buffers
+        for (const action in this.actionBuffers) {
+            const pressed = action === 'click'
+                ? frozen && this.mouseJustPressed.left
+                : this.isActionJustPressed(action);
+            if (pressed) {
+                this.actionBuffers[action] = this.actionBufferMax;
+            } else if (this.actionBuffers[action] > 0 && !frozen) {
+                this.actionBuffers[action]--;
+            }
         }
 
         // Store current state for next frame
@@ -246,6 +265,26 @@ class InputHandler {
      */
     consumeJumpBuffer() {
         this.jumpBuffer = 0;
+    }
+
+    /**
+     * Check if a combat action was pressed within the buffer window
+     */
+    isBuffered(action) {
+        return this.actionBuffers[action] > 0;
+    }
+
+    bufferAction(action) {
+        this.actionBuffers[action] = this.actionBufferMax;
+    }
+
+    consumeBuffer(action) {
+        this.actionBuffers[action] = 0;
+    }
+
+    clearBuffers() {
+        this.jumpBuffer = 0;
+        for (const action in this.actionBuffers) this.actionBuffers[action] = 0;
     }
 
     /**

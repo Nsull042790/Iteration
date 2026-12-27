@@ -3751,6 +3751,8 @@ body.mobile-device .touch-controls {
 
 .audio-content {
     max-width: 450px;
+    max-height: 95vh;
+    overflow-y: auto;
 }
 
 .audio-settings {
@@ -3841,8 +3843,18 @@ body.mobile-device .touch-controls {
     cursor: pointer;
 }
 
+/* Hidden visually but still reachable with Tab */
 .toggle-input {
-    display: none;
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+}
+
+.toggle-input:focus-visible + .toggle-switch,
+.audio-slider:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 3px;
 }
 
 .toggle-switch {
@@ -4083,4 +4095,26 @@ body.mobile-device .touch-controls {
 @keyframes hintPulse {
     0%, 100% { opacity: 0.4; }
     50% { opacity: 1; }
+}
+
+/* ============================================
+   Comfort: Reduce Flashing
+   ============================================ */
+
+body.reduce-flashing .blink,
+body.reduce-flashing .noise,
+body.reduce-flashing .glitch-text,
+body.reduce-flashing .logo-text,
+body.reduce-flashing .logo-text::before,
+body.reduce-flashing .logo-text::after,
+body.reduce-flashing .btn-glitch,
+body.reduce-flashing .terminal-line.danger,
+body.reduce-flashing .status-ready {
+    animation: none;
+    opacity: 1;
+}
+
+body.reduce-flashing .noise,
+body.reduce-flashing .btn-glitch {
+    display: none;
 }

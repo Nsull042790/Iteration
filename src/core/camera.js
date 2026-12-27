@@ -34,10 +34,16 @@ class Camera {
         // Bounds (room limits)
         this.bounds = null;
 
-        // Shake effect
+        // Trauma-based shake: hits add trauma (0-1), and the shake is
+        // trauma squared, so small hits stay subtle and big ones escalate.
+        // A separate kick shoves the view in the direction of the hit.
         this.shake = {
-            intensity: 0,
-            duration: 0,
+            trauma: 0,
+            decay: 0.03,      // Trauma lost per frame
+            maxOffset: 40,    // Pixels at full trauma
+            time: 0,
+            kickX: 0,
+            kickY: 0,
             offsetX: 0,
             offsetY: 0
         };
@@ -70,11 +76,46 @@ class Camera {
     }
 
     /**
-     * Apply screen shake
+     * Shake with a peak of `intensity` pixels that fades over `duration` frames
      */
     addShake(intensity, duration) {
-        this.shake.intensity = Math.max(this.shake.intensity, intensity);
-        this.shake.duration = Math.max(this.shake.duration, duration);
+        const s = this.shake;
+        const trauma = Math.min(1, Math.sqrt(intensity / s.maxOffset));
+        const decay = trauma / Math.max(1, duration);
+        if (trauma >= s.trauma) {
+            s.trauma = trauma;
+            s.decay = decay;
+        }
+    }
+
+    /**
+     * Shake for a combat hit: stacks trauma and kicks the view along the hit
+     */
+    addImpact(trauma, dirX = 0, dirY = 0, kick = 0) {
+        const s = this.shake;
+        s.trauma = Math.max(s.trauma, Math.min(0.75, s.trauma + trauma));
+        s.decay = 0.03;
+        s.kickX = Utils.clamp(s.kickX + dirX * kick, -14, 14);
+        s.kickY = Utils.clamp(s.kickY + dirY * kick, -14, 14);
+    }
+
+    /**
+     * Advance the shake. Runs during hit-stop too, so the freeze still shakes.
+     */
+    updateShake() {
+        const s = this.shake;
+        const strength = window.comfortSettings ? window.comfortSettings.shake / 100 : 1;
+
+        s.time++;
+        const amount = s.trauma * s.trauma * s.maxOffset * strength;
+        // Layered sine waves: smooth motion instead of random jumps
+        const t = s.time;
+        s.offsetX = amount * (Math.sin(t * 0.93) * 0.6 + Math.sin(t * 1.71 + 1.3) * 0.4) + s.kickX * strength;
+        s.offsetY = amount * (Math.sin(t * 1.07 + 2.1) * 0.6 + Math.sin(t * 1.93 + 4.2) * 0.4) + s.kickY * strength;
+
+        s.trauma = Math.max(0, s.trauma - s.decay);
+        s.kickX = Math.abs(s.kickX) < 0.2 ? 0 : s.kickX * 0.8;
+        s.kickY = Math.abs(s.kickY) < 0.2 ? 0 : s.kickY * 0.8;
     }
 
     /**
@@ -128,17 +169,7 @@ class Camera {
             );
         }
 
-        // Update shake
-        if (this.shake.duration > 0) {
-            this.shake.offsetX = (Math.random() - 0.5) * 2 * this.shake.intensity;
-            this.shake.offsetY = (Math.random() - 0.5) * 2 * this.shake.intensity;
-            this.shake.duration--;
-            this.shake.intensity *= 0.95; // Decay
-        } else {
-            this.shake.offsetX = 0;
-            this.shake.offsetY = 0;
-            this.shake.intensity = 0;
-        }
+        this.updateShake();
     }
 
     /**

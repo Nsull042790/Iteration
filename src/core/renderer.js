@@ -701,6 +701,13 @@ class Renderer {
      * Trigger a screen flash
      */
     flash(color = '#ffffff', intensity = 0.5) {
+        if (window.comfortSettings && window.comfortSettings.reduceFlashing) {
+            // Faint, and never more than about twice a second
+            const now = performance.now();
+            if (now - (this.lastFlashTime || -1000) < 500) return;
+            this.lastFlashTime = now;
+            intensity = Math.min(intensity, 0.1);
+        }
         this.flashColor = color;
         this.flashAlpha = intensity;
     }
@@ -709,6 +716,7 @@ class Renderer {
      * Trigger a glitch effect
      */
     glitch(intensity = 1, duration = 10) {
+        if (window.comfortSettings && window.comfortSettings.reduceFlashing) intensity *= 0.2;
         this.glitchIntensity = intensity;
         this.glitchTimer = duration;
     }

@@ -34,6 +34,9 @@ class Enemy extends Entity {
         this.invincibilityFrames = 0;
         this.hitFlash = 0;
         this.attackCooldown = 0;
+        this.hitstunFrames = 0;   // AI is suspended while reeling from a hit
+        this.lastSwingId = 0;     // Last player swing that connected
+        this.telegraph = 0;       // 0-1 progress of the current attack warning
 
         // Animation
         this.animFrame = 0;
@@ -92,6 +95,7 @@ class Enemy extends Entity {
                 this.swoopTimer = 0;
                 this.isSwooping = false;
                 this.swoopTarget = null;
+                this.windupFrames = 0;
                 break;
             case 'arc':
                 this.width = 32;
@@ -164,8 +168,14 @@ class Enemy extends Entity {
         }
         this.pulsePhase += 0.1;
 
-        // AI behavior
-        this.updateAI(player);
+        // AI behavior (hitstun hands control to the knockback)
+        if (this.hitstunFrames > 0) {
+            this.hitstunFrames--;
+            this.velocityY += this.flying ? 0.15 : 0;
+        } else {
+            this.telegraph = 0;
+            this.updateAI(player);
+        }
 
         // Apply friction
         this.applyFriction();
@@ -291,14 +301,31 @@ class Enemy extends Entity {
             this.velocityY = Utils.clamp((targetY - cy) * 0.05, -this.speed, this.speed) * this.slowMultiplier;
             this.facingRight = px > cx;
 
-            // Begin a swoop when ready and roughly above the player
-            if (this.swoopTimer >= this.swoopCooldown && distToPlayer < 260) {
-                this.isSwooping = true;
-                this.swoopTarget = { x: px, y: py };
-                this.swoopFrames = 40;
+            // Wind up, then dive. The windup starts early so the dive itself
+            // comes no sooner or later than swoopCooldown says.
+            const windupLeft = this.swoopCooldown - this.swoopTimer;
+            if (this.windupFrames > 0 || (windupLeft <= Enemy.WASP_WINDUP && distToPlayer < 260)) {
+                if (this.windupFrames === 0) this.announceAttack();
+                this.windupFrames++;
+                this.telegraph = Math.min(1, this.windupFrames / Enemy.WASP_WINDUP);
+
+                // Hang still and rear back away from the target
+                this.velocityX = -Math.sign(px - cx) * 0.8;
+                this.velocityY = -0.8;
+
+                // Lock the target shortly before diving so it can be dodged
+                if (this.windupFrames <= Enemy.WASP_WINDUP - 6 || !this.swoopTarget) {
+                    this.swoopTarget = { x: px, y: py };
+                }
+                if (this.windupFrames >= Enemy.WASP_WINDUP) {
+                    this.windupFrames = 0;
+                    this.isSwooping = true;
+                    this.swoopFrames = 40;
+                }
             }
         } else {
             // Idle drift
+            this.windupFrames = 0;
             this.velocityX = Math.sin(this.hoverPhase * 0.5) * 0.8;
             this.velocityY = Math.cos(this.hoverPhase) * 0.6;
         }
@@ -331,7 +358,9 @@ class Enemy extends Entity {
 
         // Fire sequence: charge telegraph, then shoot
         if (this.fireTimer >= this.fireCooldown && distToPlayer < 360) {
+            if (this.chargeUpFrames === 0) this.announceAttack();
             this.chargeUpFrames++;
+            this.telegraph = Math.min(1, this.chargeUpFrames / 35);
             if (this.chargeUpFrames >= 35) {
                 this.fireBolt(player);
                 this.fireTimer = 0;
@@ -440,17 +469,44 @@ class Enemy extends Entity {
     }
 
     /**
-     * Take damage
+     * Audio half of an attack warning; `telegraph` drives the visual half
      */
-    takeDamage(amount, isCrit = false) {
+    announceAttack() {
+        if (window.game && window.game.audio) {
+            window.game.audio.playTelegraph();
+        }
+    }
+
+    /**
+     * Break the current windup or dive (heavy hits only)
+     */
+    interruptAttack() {
+        this.telegraph = 0;
+        if (this.type === 'wasp') {
+            this.isSwooping = false;
+            this.windupFrames = 0;
+            this.swoopTimer = 0;
+        } else if (this.type === 'arc' && this.chargeUpFrames > 0) {
+            this.chargeUpFrames = 0;
+            this.fireTimer = Math.max(0, this.fireCooldown - 45);
+        }
+    }
+
+    /**
+     * Take damage
+     * @param {object} hit - optional blade hit data: weight (0-3 from charge),
+     *   iframes (invincibility granted) and dir (knockback direction)
+     */
+    takeDamage(amount, isCrit = false, hit = null) {
         if (this.invincibilityFrames > 0) return false;
+        const weight = hit ? hit.weight : 0;
 
         // Aegis: the energy shield absorbs hits until it shatters
         if (this.shieldHealth > 0) {
             this.shieldHealth -= amount;
             this.invincibilityFrames = 12;
             this.hitFlash = 6;
-            const knockDir = this.target ? Math.sign(this.x - this.target.x) : 1;
+            const knockDir = (hit && hit.dir) || (this.target && Math.sign(this.x - this.target.x)) || 1;
             this.velocityX = knockDir * 3;
             if (this.shieldHealth <= 0) {
                 this.shieldHealth = 0;
@@ -461,18 +517,24 @@ class Enemy extends Entity {
                 // Brief stagger once the shield pops
                 this.velocityX = knockDir * 10;
                 this.velocityY = -4;
+                this.hitstunFrames = 24;
             }
             return false;
         }
 
         this.health -= amount;
-        this.invincibilityFrames = 20;
+        this.invincibilityFrames = hit && hit.iframes ? hit.iframes : 20;
         this.hitFlash = isCrit ? 15 : 10;
 
-        // Knockback (stronger for crits)
-        const knockbackDir = this.target ? Math.sign(this.x - this.target.x) : 1;
-        this.velocityX = knockbackDir * (isCrit ? 12 : 8);
-        this.velocityY = isCrit ? -5 : -3;
+        // Knockback and hitstun grow with the weight of the hit. A light hit
+        // leaves the enemy inside combo range; a full charge launches it.
+        const knockbackDir = (hit && hit.dir) || (this.target && Math.sign(this.x - this.target.x)) || 1;
+        const force = Math.min(4, weight + (isCrit ? 1 : 0));
+        const mass = this.type === 'aegis' ? 0.6 : 1;
+        this.velocityX = knockbackDir * (4.5 + force * 2.5) * mass;
+        this.velocityY = -(1.5 + force * 1.25) * mass;
+        this.hitstunFrames = 8 + force * 4;
+        if (force >= 2) this.interruptAttack();
 
         // Spawn hit particles (dramatic for crits)
         this.spawnHitParticles(isCrit);
@@ -762,6 +824,11 @@ class Enemy extends Entity {
                 break;
             default:
                 this.renderDrone(ctx, screenPos);
+        }
+
+        if (this.telegraph > 0) {
+            Utils.drawTelegraph(ctx, screenPos.x + this.width / 2, screenPos.y + this.height / 2,
+                this.width * 0.7, this.telegraph);
         }
 
         // Health bar
@@ -1228,3 +1295,6 @@ class Enemy extends Entity {
         }
     }
 }
+
+// Frames of warning before a wasp dives
+Enemy.WASP_WINDUP = 24;

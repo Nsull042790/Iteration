@@ -250,11 +250,11 @@ class WeaponSystem {
     /**
      * Create laser projectile data
      */
-    createLaser(x, y, facingRight, player) {
+    createLaser(x, y, facingRight, swingDamage) {
         const tierData = this.getActiveTierData();
         const typeData = this.weaponTypes[this.getActiveWeapon().type];
 
-        const baseDamage = 25 * tierData.damage * (tierData.laserDamage || 0.5);
+        const baseDamage = Math.ceil(swingDamage * (tierData.laserDamage || 0.5));
         const width = tierData.laserWidth || 12;
 
         // Multi-laser for Razor
@@ -270,7 +270,7 @@ class WeaponSystem {
                     vy: 12 * Math.sin(angle),
                     width: width,
                     height: 6,
-                    damage: baseDamage / tierData.multiLaser,
+                    damage: Math.ceil(baseDamage / tierData.multiLaser),
                     color: tierData.color,
                     glow: tierData.glow,
                     lifetime: 45,

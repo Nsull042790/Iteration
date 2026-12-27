@@ -351,7 +351,7 @@ class HUD {
 
         // Position (top center)
         const x = this.width / 2;
-        const y = this.padding + 20;
+        const y = 66; // below the zone banner
 
         ctx.save();
         ctx.textAlign = 'center';
@@ -369,7 +369,7 @@ class HUD {
         // Label
         ctx.font = '12px "Courier New", monospace';
         ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-        ctx.fillText('PROCESSING CYCLES', x, y - 20);
+        ctx.fillText('PROCESSING CYCLES', x, y + 16);
 
         // Value
         ctx.font = 'bold 32px "Courier New", monospace';
@@ -666,7 +666,7 @@ class HUD {
                 color = GAME_CONFIG.COLORS.MAGENTA;
             }
         } else if (levelComplete) {
-            label = 'LEVEL CLEARED - USE PORTAL [←]';
+            label = 'LEVEL CLEARED - GRAB YOUR LOOT';
             color = GAME_CONFIG.COLORS.HEALTH;
             progress = 1;
         }

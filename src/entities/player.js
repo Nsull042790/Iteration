@@ -11,6 +11,15 @@ class Player extends Entity {
         this.speed = GAME_CONFIG.PLAYER.SPEED;
         this.jumpForce = GAME_CONFIG.PLAYER.JUMP_FORCE;
 
+        // Live multipliers, refreshed by game.updatePlayerModifiers() every
+        // frame from operative, weapon, upgrades, drops and meta progression
+        this.speedMult = 1;
+        this.attackSpeedMult = 1;
+        this.weaponRange = 40;
+        this.onDamaged = null;       // Called with the amount on every real hit
+        this.justJumped = false;     // True on the frame a jump starts
+        this.dropThroughTimer = 0;   // Frames left ignoring one-way platforms
+
         // Jump mechanics
         this.coyoteTime = 0; // Grace period after leaving platform
         this.isJumping = false;
@@ -33,6 +42,8 @@ class Player extends Entity {
         this.attackFrame = 0;
         this.attackDuration = 15;
         this.attackCooldown = 0;
+        this.swingId = 0;            // Each swing can hit a target only once
+        this.knockbackFrames = 0;    // Brief loss of steering after being hit
 
         // Animation state
         this.state = 'idle'; // idle, run, jump, fall, attack
@@ -105,11 +116,12 @@ class Player extends Entity {
         if (this.isDashing) return;
 
         // Horizontal movement
-        const horizontal = input.getHorizontal();
+        const horizontal = this.knockbackFrames > 0 ? 0 : input.getHorizontal();
 
         if (horizontal !== 0) {
-            this.velocityX += horizontal * this.speed * 0.3;
-            this.velocityX = Utils.clamp(this.velocityX, -this.speed, this.speed);
+            const speed = this.speed * this.speedMult;
+            this.velocityX += horizontal * speed * 0.3;
+            this.velocityX = Utils.clamp(this.velocityX, -speed, speed);
             this.facingRight = horizontal > 0;
         }
 
@@ -125,8 +137,10 @@ class Player extends Entity {
         // Special ability
         this.handleSpecial(input);
 
-        // Update facing direction based on movement
-        if (Math.abs(this.velocityX) > 0.5) {
+        // Update facing direction based on movement (not while knocked back)
+        if (this.knockbackFrames > 0) {
+            this.knockbackFrames--;
+        } else if (Math.abs(this.velocityX) > 0.5) {
             this.facingRight = this.velocityX > 0;
         }
     }
@@ -140,7 +154,9 @@ class Player extends Entity {
             return;
         }
 
-        if (input.isActionJustPressed('dash') && !this.isDashing) {
+        if (input.isBuffered('dash') && !this.isDashing) {
+            input.consumeBuffer('dash');
+            this.knockbackFrames = 0;
             this.isDashing = true;
             this.dashTimer = 0;
             if (window.game && window.game.achievements) {
@@ -159,7 +175,8 @@ class Player extends Entity {
      * Handle special ability input (limit break)
      */
     handleSpecial(input) {
-        if (input.isActionJustPressed('special') && this.specialMeter >= this.specialMeterMax && !this.isUsingSpecial) {
+        if (input.isBuffered('special') && this.specialMeter >= this.specialMeterMax && !this.isUsingSpecial) {
+            input.consumeBuffer('special');
             this.activateSpecial();
         }
     }
@@ -186,12 +203,24 @@ class Player extends Entity {
         // Check for jump
         const canJump = this.isGrounded || this.coyoteTime > 0;
         const wantsJump = input.isJumpBuffered();
+        this.justJumped = false;
+
+        // Drop through the one-way platform underfoot
+        if (this.dropThroughTimer > 0) this.dropThroughTimer--;
+        if (input.isActionHeld('down') && this.isGrounded &&
+            this.groundPlatform && this.groundPlatform.oneWay) {
+            this.dropThroughTimer = 12;
+            this.isGrounded = false;
+            this.coyoteTime = 0;
+        }
 
         if (canJump && wantsJump) {
             // Apply jump multiplier (Titan has lower jump)
             const jumpMult = this.jumpMultiplier || 1.0;
             this.velocityY = this.jumpForce * jumpMult;
             this.isJumping = true;
+            this.justJumped = true;
+            this.isGrounded = false;
             this.jumpHeld = true;
             this.coyoteTime = 0;
             input.consumeJumpBuffer();
@@ -199,16 +228,14 @@ class Player extends Entity {
             // Wall jump: kick up and away from the wall
             const jumpMult = this.jumpMultiplier || 1.0;
             this.velocityY = this.jumpForce * 0.95 * jumpMult;
-            this.velocityX = -this.wallCoyoteDir * this.speed * this.wallJumpPush;
+            this.velocityX = -this.wallCoyoteDir * this.speed * this.speedMult * this.wallJumpPush;
             this.facingRight = this.wallCoyoteDir < 0;
             this.isJumping = true;
+            this.justJumped = true;
             this.jumpHeld = true;
             this.isWallSliding = false;
             this.wallCoyoteTime = 0;
             input.consumeJumpBuffer();
-            if (window.game && window.game.audio) {
-                window.game.audio.playJump?.();
-            }
             if (window.game && window.game.achievements) {
                 window.game.achievements.count('wallJumps', window.game);
             }
@@ -268,7 +295,8 @@ class Player extends Entity {
         }
 
         // Start charging when attack is pressed
-        if (input.isActionJustPressed('attack') && !this.isAttacking && !this.isCharging) {
+        if (input.isBuffered('attack') && !this.isAttacking && !this.isCharging) {
+            input.consumeBuffer('attack');
             this.isCharging = true;
             this.chargeTimer = 0;
             this.chargeLevel = 0;
@@ -293,18 +321,12 @@ class Player extends Entity {
         if (this.isCharging && !input.isActionHeld('attack')) {
             this.isCharging = false;
             this.isAttacking = true;
+            this.swingId++;
             this.attackFrame = 0;
             // Cooldown scales with charge level (higher charge = longer cooldown)
-            this.attackCooldown = 15 + (this.chargeLevel * 5);
+            this.attackCooldown = Math.round((15 + this.chargeLevel * 5) / this.attackSpeedMult);
         }
 
-        // Quick tap attack (released before any charge built up)
-        if (input.isActionJustPressed('attack') && !this.isAttacking && !this.isCharging) {
-            this.isAttacking = true;
-            this.attackFrame = 0;
-            this.chargeLevel = 0;
-            this.attackCooldown = 20;
-        }
     }
 
     /**
@@ -318,9 +340,10 @@ class Player extends Entity {
 
         // Start attack
         this.isAttacking = true;
+        this.swingId++;
         this.attackFrame = 0;
         this.chargeLevel = 0;
-        this.attackCooldown = 20;
+        this.attackCooldown = Math.round(20 / this.attackSpeedMult);
         return true;
     }
 
@@ -352,6 +375,9 @@ class Player extends Entity {
         // Update attack state
         if (this.isAttacking) {
             this.attackFrame++;
+            if (this.attackFrame === 1) {
+                this.attackDuration = Math.max(6, Math.round(15 / this.attackSpeedMult));
+            }
             // Calculate blade swing angle
             const attackProgress = this.attackFrame / this.attackDuration;
             this.bladeAngle = this.facingRight
@@ -523,6 +549,7 @@ class Player extends Entity {
 
         this.health -= finalDamage;
         this.invincibilityFrames = GAME_CONFIG.PLAYER.INVINCIBILITY_FRAMES;
+        if (this.onDamaged) this.onDamaged(finalDamage);
 
         if (this.health <= 0) {
             this.health = 0;
@@ -531,6 +558,16 @@ class Player extends Entity {
         }
 
         return true;
+    }
+
+    /**
+     * Shove the player away from whatever hit them
+     */
+    applyKnockback(sourceX) {
+        if (this.isDashing) return;
+        const dir = Math.sign((this.x + this.width / 2) - sourceX) || (this.facingRight ? -1 : 1);
+        this.velocityX = dir * 7;
+        this.knockbackFrames = 8;
     }
 
     /**
@@ -1762,7 +1799,8 @@ class Player extends Entity {
         const reach = this.bladeLength + 10;
 
         // Calculate hitbox based on swing arc
-        const hitboxWidth = 50;
+        // (weapon ranges run from 35 to 70, with 40 as the baseline reach)
+        const hitboxWidth = 50 + (this.weaponRange - 40);
         const hitboxHeight = 40;
 
         return {

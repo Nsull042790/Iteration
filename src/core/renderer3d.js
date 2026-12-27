@@ -1357,6 +1357,8 @@ class Renderer3D {
                 if (u.ring) u.ring.rotation.z += 0.03;
             }
 
+            this.syncTelegraph(mesh, enemy.telegraph, Math.max(enemy.width, enemy.height) * 0.7);
+
             // State-driven glow
             let intensity = 0.55;
             if (enemy.aiState === 'chase') intensity = 1.0;
@@ -1568,7 +1570,15 @@ class Renderer3D {
 
         // Entry shimmer
         const entryAlpha = boss.isEntering ? 0.4 + 0.6 * (1 - boss.entryTimer / 90) : 1;
-        g.scale.setScalar(entryAlpha);
+        // Teleport: shrink away before the jump, snap back in on arrival
+        let teleportScale = 1;
+        if (boss.currentAttack === 'teleport_strike') {
+            teleportScale = boss.attackTimer < 20
+                ? 1 - 0.85 * (boss.attackTimer / 20)
+                : Math.min(1, 0.4 + (boss.attackTimer - 20) * 0.12);
+        }
+        g.scale.setScalar(entryAlpha * teleportScale);
+        this.syncTelegraph(g, boss.telegraph, boss.width * 0.75);
 
         // Orbitals
         for (const orb of parts.orbits) {
@@ -1601,6 +1611,34 @@ class Renderer3D {
         this.bossLight.intensity += (targetIntensity - this.bossLight.intensity) * 0.15;
 
         this.syncDangerZones(boss);
+    }
+
+    /**
+     * Shared attack warning: a red ring that closes in on the attacker and
+     * reaches it at the moment the attack goes off
+     */
+    syncTelegraph(mesh, progress, radius) {
+        let ring = mesh.userData.telegraphRing;
+        if (!progress) {
+            if (ring) ring.visible = false;
+            return;
+        }
+        if (!ring) {
+            ring = new THREE.Mesh(
+                new THREE.TorusGeometry(radius, Math.max(1.6, radius * 0.045), 8, 40),
+                new THREE.MeshBasicMaterial({
+                    color: this.color('#ff2244'),
+                    transparent: true,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false
+                })
+            );
+            mesh.userData.telegraphRing = ring;
+            mesh.add(ring);
+        }
+        ring.visible = true;
+        ring.scale.setScalar(2.4 - progress * 1.4);
+        ring.material.opacity = 0.35 + progress * 0.65;
     }
 
     clearDangerZones() {

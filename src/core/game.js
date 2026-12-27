@@ -68,6 +68,17 @@ class Game {
         // Hit-stop (impact freeze frames)
         this.hitStopFrames = 0;
 
+        // Delayed gameplay events. Counted in game frames, so they wait while
+        // the game is paused and are dropped when the run ends.
+        this.runTimers = [];
+        this.runId = 0;
+
+        // True from the level-complete screen until the next room starts
+        this.levelTransition = false;
+        this.pendingBossOnly = false;
+        this.runBossKills = 0;
+        this.rerollCount = 0;
+
         // Per-zone challenge tracking (no-hit / speedrun achievements)
         this.damageTakenInZone = false;
         this.zoneStartTime = null;
@@ -98,6 +109,8 @@ class Game {
         this.runStats = new RunStatsSystem();
         this.ghostSystem = new GhostSystem();
         this.achievements = new AchievementSystem();
+        this.passives = new PassiveSystem(this);
+        this.cycles.passives = this.passives;
         this.audio = window.audioSystem;
         this.voiceSystem = new VoiceSystem(this.audio);
         this.cutsceneSystem = new CutsceneSystem(this.canvas, this); // Initialize cutscene system
@@ -185,12 +198,16 @@ class Game {
         window.addEventListener('keydown', (e) => {
             if (e.code === 'Escape' || e.code === 'KeyP') {
                 // Don't allow pause during victory sequence or victory wait
-                if (this.state === 'playing' && !this.victoryWaiting && !this.victoryActive) {
+                if (this.canTogglePause()) {
                     this.togglePause();
                 }
             }
+            // O key opens settings when paused
+            if (e.code === 'KeyO' && this.isPaused && !this.showingFAQ && this.canTogglePause()) {
+                this.showAudioModal();
+            }
             // M key to go to main menu when paused
-            if (e.code === 'KeyM' && this.state === 'playing' && this.isPaused) {
+            if (e.code === 'KeyM' && this.isPaused && this.canTogglePause()) {
                 this.returnToMainMenu();
             }
         });
@@ -312,18 +329,22 @@ class Game {
 
         // Spawn ghosts from past deaths
         const roomWidth = this.currentRoom ? this.currentRoom.width : 1600;
-        this.ghostSystem.spawnGhostsForLevel(this.currentLevel, roomWidth);
+        this.ghostSystem.spawnGhostsForLevel(this.currentLevel, roomWidth, this.passives);
 
         // Calculate enemy count based on level
-        this.maxEnemiesInLevel = 3 + Math.floor(this.currentLevel * 1.5);
+        this.maxEnemiesInLevel = Math.max(1, Math.round(
+            (3 + Math.floor(this.currentLevel * 1.5)) *
+            this.passives.getEnemyCountMultiplier(this.getRoomId())
+        ));
 
         // Generate enemy positions spread across the room
         const startX = 300;
         const spacing = (roomWidth - 400) / this.maxEnemiesInLevel;
 
         // Get platforms for vertical enemy placement
-        const platforms = this.currentRoom ? this.currentRoom.getActivePlatforms() : [];
-        const validPlatforms = platforms.filter(p => p.y < 500 && p.y > 200); // Mid-level platforms
+        const validPlatforms = this.currentRoom
+            ? this.currentRoom.getPerches().filter(p => p.y > 200 && p.x > 250)
+            : [];
 
         for (let i = 0; i < this.maxEnemiesInLevel; i++) {
             let x = startX + i * spacing + Utils.random(-50, 50);
@@ -358,11 +379,14 @@ class Game {
             const enemy = new Enemy(x, y, archetype);
 
             // Scale enemy stats with level
-            const levelMultiplier = 1 + (this.currentLevel - 1) * 0.2;
+            // Health climbs fastest (it has to keep up with weapon tiers,
+            // blade tiers and protocols), damage steadily, speed only gently
+            const depth = (this.currentLevel - 1) * this.passives.getAdaptationMultiplier();
+            const levelMultiplier = 1 + depth * 0.25 + depth * depth * 0.045;
             enemy.health = Math.floor(enemy.health * levelMultiplier);
             enemy.maxHealth = enemy.health;
-            enemy.damage = Math.floor(enemy.damage * levelMultiplier);
-            enemy.speed = enemy.speed * (1 + (this.currentLevel - 1) * 0.1);
+            enemy.damage = Math.floor(enemy.damage * (1 + depth * 0.14));
+            enemy.speed = enemy.speed * (1 + depth * 0.05);
             if (enemy.shieldMax > 0) {
                 enemy.shieldHealth = Math.floor(enemy.shieldHealth * levelMultiplier);
                 enemy.shieldMax = enemy.shieldHealth;
@@ -392,15 +416,18 @@ class Game {
         this.interactables = [];
 
         const roomWidth = this.currentRoom ? this.currentRoom.width : 1600;
+        const floorY = this.currentRoom ? this.currentRoom.floorY : 688;
         const placedPositions = []; // Track placed interactables to prevent overlap
         const minSpacing = 80; // Minimum spacing between interactables
 
         // Helper to find non-overlapping X position
-        const findValidX = (minX, maxX, y) => {
+        const findValidX = (minX, maxX, y, itemWidth = 48) => {
             let attempts = 0;
             let x;
             do {
-                x = Utils.random(minX, maxX);
+                x = this.currentRoom
+                    ? this.currentRoom.findFloorX(minX, maxX, itemWidth)
+                    : Utils.random(minX, maxX);
                 const overlaps = placedPositions.some(pos =>
                     Math.abs(pos.x - x) < minSpacing && Math.abs(pos.y - y) < 50
                 );
@@ -418,47 +445,54 @@ class Game {
         // Spawn ground level chests
         const chestCount = Utils.randomInt(1, 2);
         for (let i = 0; i < chestCount; i++) {
-            const x = findValidX(200, roomWidth - 200, 520);
-            const chest = new Interactable(x, 520, 'chest');
+            const y = floorY - 36;
+            const x = findValidX(250, roomWidth - 200, y);
+            const chest = new Interactable(x, y, 'chest');
             this.interactables.push(chest);
         }
 
         // Spawn elevated chests on platforms (better drops to incentivize platforming)
         const elevatedChestCount = Utils.randomInt(1, 2);
-        const elevatedHeights = [350, 250, 150];  // Platform heights
-        for (let i = 0; i < elevatedChestCount; i++) {
-            const y = elevatedHeights[i % elevatedHeights.length];
-            const x = findValidX(300, roomWidth - 300, y);
-            const elevatedChest = new Interactable(x, y, 'elevated_chest');
-            this.interactables.push(elevatedChest);
+        const perches = this.currentRoom
+            ? this.currentRoom.getPerches(70).filter(p => p.y < 450)
+            : [];
+        for (let i = 0; i < elevatedChestCount && perches.length > 0; i++) {
+            const perch = perches.splice(Utils.randomInt(0, perches.length - 1), 1)[0];
+            this.interactables.push(new Interactable(
+                perch.x + perch.width / 2 - 24, perch.y - 36, 'elevated_chest'
+            ));
         }
 
         // Spawn a terminal with lore
         if (Math.random() > 0.5) {
-            const x = findValidX(400, roomWidth - 400, 508);
-            const terminal = new Interactable(x, 508, 'terminal');
+            const y = floorY - 48;
+            const x = findValidX(400, roomWidth - 400, y);
+            const terminal = new Interactable(x, y, 'terminal');
             this.interactables.push(terminal);
         }
 
         // Spawn a health station occasionally
         if (Math.random() > 0.7) {
-            const x = findValidX(300, roomWidth - 300, 500);
-            const healthStation = new Interactable(x, 500, 'health_station');
+            const y = floorY - 56;
+            const x = findValidX(300, roomWidth - 300, y);
+            const healthStation = new Interactable(x, y, 'health_station');
             this.interactables.push(healthStation);
         }
 
         // Spawn a cycle node
         if (Math.random() > 0.6) {
-            const x = findValidX(500, roomWidth - 500, 520);
-            const cycleNode = new Interactable(x, 520, 'cycle_node');
+            const y = floorY - 36;
+            const x = findValidX(500, roomWidth - 500, y);
+            const cycleNode = new Interactable(x, y, 'cycle_node');
             this.interactables.push(cycleNode);
         }
 
         // Spawn health potions (2-4 per level)
         const potionCount = Utils.randomInt(2, 4);
         for (let i = 0; i < potionCount; i++) {
-            const x = findValidX(150, roomWidth - 150, 530);
-            const potion = new Interactable(x, 530, 'health_potion', { healAmount: 25 });
+            const y = floorY - 28;
+            const x = findValidX(250, roomWidth - 150, y);
+            const potion = new Interactable(x, y, 'health_potion', { healAmount: 25 });
             this.interactables.push(potion);
         }
     }
@@ -495,7 +529,7 @@ class Game {
         this.renderer.flash(GAME_CONFIG.COLORS.MAGENTA, 0.5);
 
         // Spawn boss after warning animation
-        setTimeout(() => {
+        this.later(() => {
             const roomWidth = this.currentRoom ? this.currentRoom.width : 1600;
             const bossX = roomWidth - 200;
             const bossY = 400;
@@ -506,7 +540,7 @@ class Game {
             this.damageTakenDuringBoss = false; // Track for damageless boss kill
             this.hud.addMessage(`THREAT DETECTED: ${this.boss.name}`, 'warning');
             this.voiceSystem.onBossSpawn(false);
-        }, 2000);
+        }, 120);
     }
 
     /**
@@ -823,8 +857,9 @@ class Game {
         }
 
         // Record room clear for PARADOX unlock tracking
-        const roomId = `level_${completedLevel}_room_${this.roomNumber || 1}`;
-        this.characterSystem.recordRoomClear(roomId);
+        this.characterSystem.recordRoomClear(this.getRoomId());
+        this.passives.onBossKilled();
+        this.achievements.checkMeta(this);
 
         // Check for game victory (beat level 12 - CORRUPTED CORE)
         const FINAL_LEVEL = 12;
@@ -834,7 +869,7 @@ class Game {
             this.achievements.unlock('victory', this);
             this.hud.addMessage('◈ SIMULATION COLLAPSE IMMINENT ◈', 'warning');
 
-            setTimeout(() => {
+            this.later(() => {
                 try {
                     this.victoryWaiting = false;
                     this.showVictoryScreen(completedLevel);
@@ -843,7 +878,7 @@ class Game {
                     // Fallback - at least return to menu
                     this.returnToMainMenu();
                 }
-            }, 3000);
+            }, 180);
             return;
         }
 
@@ -881,9 +916,9 @@ class Game {
         }
 
         // Show combined level complete + upgrade screen after delay for orb collection
-        setTimeout(() => {
+        this.later(() => {
             this.showLevelCompleteWithUpgrades(completedLevel);
-        }, 3000);  // 3 seconds to collect boss drops
+        }, 180);  // 3 seconds to collect boss drops
     }
 
     /**
@@ -896,6 +931,8 @@ class Game {
 
         this.showingUpgrades = !allMaxed;
         this.isPaused = true;
+        this.levelTransition = true;
+        const armedAt = performance.now() + 350; // ignore clicks still in flight from combat
 
         const modal = document.getElementById('upgrade-modal');
         const choicesContainer = document.getElementById('upgrade-choices');
@@ -971,7 +1008,7 @@ class Game {
                     <div style="font-size: 24px; color: #ffff00; margin-bottom: 10px;">ALL WEAPONS MAXED</div>
                     <div style="font-size: 14px; color: #00f0ff; margin-bottom: 20px;">Your arsenal is complete!</div>
                     <button id="continue-level-btn" class="start-btn" style="padding: 15px 40px;">
-                        <span class="btn-text">CONTINUE TO LEVEL ${this.currentLevel}</span>
+                        <span class="btn-text">CONTINUE</span>
                     </button>
                     <div style="margin-top: 10px; font-size: 11px; color: rgba(255,255,255,0.3);">Press SPACE to continue</div>
                 </div>
@@ -980,14 +1017,13 @@ class Game {
             modal.classList.remove('hidden');
 
             const handleContinue = () => {
-                modal.classList.add('hidden');
+                if (performance.now() < armedAt) return;
                 window.removeEventListener('keydown', handleContinueKey);
-                if (title) title.textContent = 'EVOLUTION DETECTED';
-                if (subtitle) subtitle.textContent = '// SELECT UPGRADE PROTOCOL';
-                this.nextLevel();
+                this.showProtocolChoices();
             };
 
             const handleContinueKey = (e) => {
+                if (e.repeat) return;
                 if (e.code === 'Space' || e.code === 'Enter') {
                     e.preventDefault();
                     handleContinue();
@@ -1038,7 +1074,9 @@ class Game {
                         </div>
                         <span class="upgrade-key">${index + 1}</span>
                     `;
-                    card.addEventListener('click', () => this.selectWeaponUpgrade(index));
+                    card.addEventListener('click', () => {
+                        if (performance.now() >= armedAt) this.selectWeaponUpgrade(index);
+                    });
                 }
 
                 weaponContainer.appendChild(card);
@@ -1048,7 +1086,7 @@ class Game {
 
             // Setup keyboard listener
             this.upgradeKeyHandler = (e) => {
-                if (!this.showingUpgrades) return;
+                if (!this.showingUpgrades || e.repeat || performance.now() < armedAt) return;
                 if (e.key === '1' || e.key === '2' || e.key === '3') {
                     const index = parseInt(e.key) - 1;
                     if (index < this.currentWeaponChoices.length && !this.currentWeaponChoices[index].isMaxed) {
@@ -1100,57 +1138,106 @@ class Game {
             }
         }
 
-        // Show continue screen with weapon upgrade info
-        this.showContinueScreen(result.success ? result.newTier.name : null);
+        // Then pick a protocol, which leads into the next level
+        this.showProtocolChoices(result.success ? result.newTier.name : null);
     }
 
     /**
-     * Show continue screen before next level
+     * Protocol draft: pick one of three run-long upgrades (the build-defining
+     * choice of each level), reroll for cycles, or skip for a repair.
      */
-    showContinueScreen(upgradedWeapon) {
+    showProtocolChoices(upgradedWeapon = null) {
         const modal = document.getElementById('upgrade-modal');
-        const choicesContainer = document.getElementById('upgrade-choices');
+        const container = document.getElementById('upgrade-choices');
         const title = modal.querySelector('.upgrade-title');
         const subtitle = modal.querySelector('.modal-subtitle');
         const hint = modal.querySelector('.upgrade-hint');
 
-        if (title) title.textContent = 'READY';
-        if (subtitle) subtitle.textContent = '// PREPARE FOR NEXT LEVEL';
-        if (hint) hint.style.display = 'none';  // Hide the "1, 2, 3" hint
+        const armedAt = performance.now() + 250;
+        const rerollCost = 100 + this.rerollCount * 75;
+        const choices = this.upgradeSystem.getRandomChoices(3);
+        let done = false;
 
-        choicesContainer.innerHTML = `
-            <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px 20px; min-height: 200px;">
-                ${upgradedWeapon ? `<div style="font-size: 18px; color: #00ff88; margin-bottom: 25px; text-align: center;">WEAPON UPGRADED: ${upgradedWeapon}</div>` : ''}
-                <div style="font-size: 32px; color: #00f0ff; margin-bottom: 10px; text-align: center; font-weight: bold;">LEVEL ${this.currentLevel}</div>
-                <div style="font-size: 16px; color: rgba(255,255,255,0.6); margin-bottom: 35px; text-align: center;">${this.currentZone}</div>
-                <button id="continue-level-btn" class="start-btn" style="padding: 18px 50px;">
-                    <span class="btn-text">CONTINUE</span>
+        if (title) title.textContent = 'INSTALL PROTOCOL';
+        if (subtitle) {
+            subtitle.textContent = upgradedWeapon
+                ? `// ${upgradedWeapon} READY — LEVEL ${this.currentLevel} NEXT`
+                : `// LEVEL ${this.currentLevel} NEXT — ${this.currentZone}`;
+        }
+        if (hint) hint.textContent = 'Press 1, 2, 3 to install · R to reroll · X to skip';
+
+        const line = (cls, text) => `<div class="${cls}">${text}</div>`;
+        container.innerHTML = choices.map((u, i) => {
+            const owned = this.upgradeSystem.getStacks(u.id);
+            return `
+                <div class="upgrade-card" data-choice="${i}" style="--upgrade-color: ${u.color}">
+                    <span class="upgrade-rarity ${u.rarity}">${u.rarity}</span>
+                    <div class="upgrade-icon">${u.icon}</div>
+                    <div class="upgrade-name">${u.name}${owned ? ` (x${owned + 1})` : ''}</div>
+                    <div class="upgrade-description">${u.description}</div>
+                    <div class="upgrade-effects">
+                        ${u.positive.map(t => line('upgrade-positive', t)).join('')}
+                        ${u.negative.map(t => line('upgrade-negative', t)).join('')}
+                    </div>
+                    <span class="upgrade-key">${i + 1}</span>
+                </div>`;
+        }).join('') + `
+            <div class="protocol-actions">
+                <button class="protocol-btn" id="protocol-reroll" ${this.cycles.getCycles() > rerollCost ? '' : 'disabled'}>
+                    REROLL — ${rerollCost} of ${this.cycles.getCycles()} CYCLES
                 </button>
-                <div style="margin-top: 15px; font-size: 11px; color: rgba(255,255,255,0.3);">Press SPACE to continue</div>
-            </div>
-        `;
-
+                <button class="protocol-btn" id="protocol-skip">SKIP — REPAIR 40%</button>
+            </div>`;
         modal.classList.remove('hidden');
 
-        const handleContinue = () => {
+        const close = () => {
+            done = true;
+            window.removeEventListener('keydown', onKey);
+        };
+        const proceed = () => {
+            close();
             modal.classList.add('hidden');
-            if (hint) hint.style.display = '';  // Restore hint for weapon selection
-            window.removeEventListener('keydown', handleContinueKey);
-            if (title) title.textContent = 'EVOLUTION DETECTED';
-            if (subtitle) subtitle.textContent = '// SELECT UPGRADE PROTOCOL';
+            if (hint) hint.textContent = 'Click to select or press 1, 2, 3';
             this.nextLevel();
         };
-
-        const handleContinueKey = (e) => {
-            if (e.code === 'Space' || e.code === 'Enter') {
-                e.preventDefault();
-                handleContinue();
-            }
+        const pick = (index) => {
+            if (done || performance.now() < armedAt || !choices[index]) return;
+            const upgrade = choices[index];
+            this.upgradeSystem.applyUpgrade(upgrade, this);
+            if (this.runStats) this.runStats.recordUpgrade();
+            this.audio.playLevelUp();
+            this.renderer.flash(upgrade.color, 0.5);
+            this.hud.addMessage(`PROTOCOL INSTALLED: ${upgrade.name}`, 'evolution');
+            proceed();
+        };
+        const reroll = () => {
+            if (done || this.cycles.getCycles() <= rerollCost) return;
+            this.cycles.spend(rerollCost, 'purchase');
+            this.rerollCount++;
+            this.audio.playUIClick();
+            close();
+            this.showProtocolChoices(upgradedWeapon);
+        };
+        const skip = () => {
+            if (done || performance.now() < armedAt) return;
+            const player = this.player;
+            player.health = Math.min(player.maxHealth, player.health + player.maxHealth * 0.4);
+            this.audio.playUIClick();
+            proceed();
+        };
+        const onKey = (e) => {
+            if (e.repeat) return;
+            if (e.key === '1' || e.key === '2' || e.key === '3') pick(Number(e.key) - 1);
+            else if (e.code === 'KeyR') reroll();
+            else if (e.code === 'KeyX') skip();
         };
 
-        document.getElementById('continue-level-btn').addEventListener('click', handleContinue);
-        window.addEventListener('keydown', handleContinueKey);
-
+        container.querySelectorAll('[data-choice]').forEach(card => {
+            card.addEventListener('click', () => pick(Number(card.dataset.choice)));
+        });
+        document.getElementById('protocol-reroll').addEventListener('click', reroll);
+        document.getElementById('protocol-skip').addEventListener('click', skip);
+        window.addEventListener('keydown', onKey);
         this.audio.playUIClick();
     }
 
@@ -1191,11 +1278,16 @@ class Game {
             console.warn('Error calculating stats:', e);
         }
 
+        this.passives.onVictory();
+        this.metaProgression.awardDataCores(finalLevel, this.totalKills, this.runBossKills);
+        this.metaProgression.dataCores += 300; // escape bonus
+        this.metaProgression.saveToStorage();
+
         // End run stats and submit to all applicable leaderboards
         let leaderboardResults = { submissions: [], newRecords: [] };
         try {
             // Set final cycles in stats
-            this.runStats.setFinalCycles(finalCycles);
+            this.finalizeRunStats();
 
             // End the run (completed = true)
             const runSummary = this.runStats.endRun(true, finalLevel);
@@ -1222,14 +1314,15 @@ class Game {
             // Play victory voice lines (secret ending if playing as AXIOM)
             const isSecretEnding = char.id === 'axiom';
             this.voiceSystem.onVictory(isSecretEnding);
+            if (isSecretEnding) this.achievements.unlock('secret_ending', this);
 
             // Also update cumulative stats
             const newUnlocks = this.characterSystem.updateStats({
                 level: finalLevel,
                 kills: this.totalKills,
-                cyclesCollected: this.runStats?.totalCycles || 0,
+                cyclesCollected: Math.floor(this.cycles.totalGained),
                 killStreak: this.highestKillStreak,
-                bossKills: 4 // Beat all 4 bosses
+                bossKills: this.runBossKills
             });
 
             // Notify about any new character unlocks
@@ -2040,18 +2133,9 @@ class Game {
 
         // Handle dismissal
         const handleDismiss = () => {
-            modal.classList.add('hidden');
             modal.removeEventListener('click', handleDismiss);
             window.removeEventListener('keydown', handleDismissKey);
-
-            // Reset modal title for next time
-            if (title) title.textContent = 'EVOLUTION DETECTED';
-            if (subtitle) subtitle.textContent = '// SELECT UPGRADE PROTOCOL';
-
-            // Go directly to next level (stats already shown)
-            setTimeout(() => {
-                this.nextLevel();
-            }, 300);
+            this.showProtocolChoices(tier.name);
         };
 
         const handleDismissKey = (e) => {
@@ -2082,26 +2166,64 @@ class Game {
 
         this.renderer.flash('#ffffff', 0.5);
 
+        const runId = this.runId;
         setTimeout(() => {
-            // Generate new random room for this level with zone-specific colors
-            this.currentRoom = generateRandomRoom(this.currentLevel, this.currentZoneIndex);
-
-            // Update camera bounds for new room
-            this.camera.setBounds(0, 0, this.currentRoom.width, this.currentRoom.height);
-
-            // Spawn enemies and interactables for new room
-            this.spawnEnemies();  // This resets bossSpawned to false
-            this.spawnInteractables();
-
-            // Reset player position
-            this.player.x = this.currentRoom.spawnPoint.x;
-            this.player.y = this.currentRoom.spawnPoint.y;
-            this.player.velocityX = 0;
-            this.player.velocityY = 0;
-
+            if (this.runId !== runId) return; // the run ended meanwhile
+            this.enterRoom();
+            this.levelStartTime = Date.now();
             // NOW unpause - enemies are spawned, safe to start
+            this.levelTransition = false;
             this.isPaused = false;
         }, 500);
+    }
+
+    /**
+     * Build and populate the room for the current level
+     */
+    enterRoom(bossOnly = false) {
+        this.currentRoom = generateRandomRoom(this.currentLevel, this.currentZoneIndex);
+        this.camera.setBounds(0, 0, this.currentRoom.width, this.currentRoom.height);
+        this.dropSystem.groundDrops = [];
+        this.laserProjectiles = [];
+        this.bladeWaves = [];
+        this.passives.onRoomStart();
+
+        this.spawnEnemies();
+        this.spawnInteractables();
+        if (bossOnly) this.enemies = []; // an empty room summons the boss
+
+        this.player.x = this.currentRoom.spawnPoint.x;
+        this.player.y = this.currentRoom.spawnPoint.y;
+        this.player.velocityX = 0;
+        this.player.velocityY = 0;
+        this.player.groundPlatform = null;
+        this.camera.setTarget(this.player);
+    }
+
+    /**
+     * Stable name for the current room, used for unlock tracking
+     */
+    getRoomId(level = this.currentLevel) {
+        return `level_${level}_room_${level}`;
+    }
+
+    /**
+     * Run `fn` after `frames` frames of actual play (pauses don't count).
+     * Dropped automatically if the run ends first.
+     */
+    later(fn, frames) {
+        this.runTimers.push({ fn, frames });
+    }
+
+    updateRunTimers() {
+        if (this.runTimers.length === 0) return;
+        const due = [];
+        this.runTimers = this.runTimers.filter(t => {
+            if (--t.frames > 0) return true;
+            due.push(t.fn);
+            return false;
+        });
+        for (const fn of due) fn();
     }
 
     /**
@@ -2206,24 +2328,16 @@ class Game {
         this.updateGodModeButton(godmodeBtn);
 
         // Handle button click/touch - use flag to prevent double-fire from touch+click
-        let titleClickHandled = false;
         const handleTitleClick = (e) => {
-            // Prevent double-fire from touch and click events
-            if (titleClickHandled) {
-                console.log('Title click already handled, ignoring');
-                return;
-            }
-            titleClickHandled = true;
-
             e.preventDefault();
             e.stopPropagation();
+            // Touch fires both touchend and click; only the first one counts
+            if (this.state !== 'title') return;
 
             // Audio already initialized by splash screen
             this.audio.playUIClick();
 
             titleScreen.classList.add('hidden');
-            titleBtn.removeEventListener('click', handleTitleClick);
-            titleBtn.removeEventListener('touchend', handleTitleClick);
 
             // Play intro cutscene before character select
             this.state = 'cutscene';
@@ -2232,8 +2346,9 @@ class Game {
             });
         };
 
-        titleBtn.addEventListener('click', handleTitleClick);
-        titleBtn.addEventListener('touchend', handleTitleClick);
+        // Assigned (not added), so returning to the title never stacks handlers
+        titleBtn.onclick = handleTitleClick;
+        titleBtn.ontouchend = handleTitleClick;
 
         // Codex button
         codexBtn.onclick = () => this.showCodex();
@@ -2303,14 +2418,16 @@ class Game {
         }
 
         // Handle key press
-        const handleTitleKey = (e) => {
-            if (this.state === 'title' && (e.code === 'Space' || e.code === 'Enter')) {
+        if (!this.titleKeyHandler) {
+            this.titleKeyHandler = (e) => {
+                if (this.state !== 'title' || (e.code !== 'Space' && e.code !== 'Enter')) return;
+                // Not while a menu is open on top of the title screen
+                if (document.querySelector('.screen:not(.hidden):not(#title-screen)')) return;
                 e.preventDefault();
                 titleBtn.click();
-                window.removeEventListener('keydown', handleTitleKey);
-            }
-        };
-        window.addEventListener('keydown', handleTitleKey);
+            };
+            window.addEventListener('keydown', this.titleKeyHandler);
+        }
 
         // Setup codex tabs
         this.setupCodexTabs();
@@ -2323,6 +2440,10 @@ class Game {
      * Setup dropdown menu functionality
      */
     setupDropdownMenus() {
+        // Once only: a second set of listeners would toggle each menu twice
+        if (this.dropdownsReady) return;
+        this.dropdownsReady = true;
+
         const dropdowns = document.querySelectorAll('.menu-dropdown');
 
         dropdowns.forEach(dropdown => {
@@ -2805,34 +2926,11 @@ class Game {
         // Set up the level
         this.currentLevel = level;
         this.roomNumber = level;
-        this.currentZoneIndex = Math.floor((level - 1) / 3);
-        this.currentZone = this.zones[Math.min(this.currentZoneIndex, this.zones.length - 1)];
+        this.currentZoneIndex = Math.min(Math.floor((level - 1) / 3), this.zones.length - 1);
+        this.currentZone = this.zones[this.currentZoneIndex];
 
-        // Give player scaled resources for higher levels
-        const bonusCycles = (level - 1) * 150;
-        this.cycles.gain(bonusCycles);
-
-        // Scale blade evolution for higher levels
-        const bonusXP = (level - 1) * 100;
-        this.bladeEvolution.addXP(bonusXP);
-
-        // Reset room for the level
-        this.bossSpawned = false;
-        this.levelComplete = false;
-        this.enemiesKilledInLevel = 0;
-        this.currentRoom = generateRandomRoom(level, level - 1);
-        this.enemies = [];
-        this.interactables = [];
-
-        // Spawn enemies/boss based on level
-        if (level % 3 === 0) {
-            // Boss level - spawn boss directly
-            this.spawnBoss();
-        } else {
-            // Normal level - spawn enemies
-            this.spawnEnemies();
-            this.spawnInteractables();
-        }
+        // Every third level drops you straight at the boss
+        this.pendingBossOnly = level % 3 === 0;
 
         // Show character select then start
         this.showCharacterSelect();
@@ -3127,20 +3225,42 @@ class Game {
             if (muteBtn) this.updateMuteButton(muteBtn);
         };
 
+        // Comfort options
+        const comfort = window.comfortSettings;
+        const shakeSlider = document.getElementById('shake-strength');
+        const shakeValue = document.getElementById('shake-strength-value');
+        const flashToggle = document.getElementById('reduce-flashing');
+        shakeSlider.value = comfort.shake;
+        shakeValue.textContent = `${comfort.shake}%`;
+        flashToggle.checked = comfort.reduceFlashing;
+        shakeSlider.oninput = () => {
+            shakeValue.textContent = `${shakeSlider.value}%`;
+            comfort.set('shake', parseInt(shakeSlider.value));
+        };
+        flashToggle.onchange = () => comfort.set('reduceFlashing', flashToggle.checked);
+
+        // Let arrows and Space drive the sliders and toggles, not the game
+        modal.onkeydown = (e) => {
+            if (e.target.tagName === 'INPUT' && e.code !== 'Escape') e.stopPropagation();
+        };
+
         modal.classList.remove('hidden');
         this.audio.playUIClick();
 
-        closeBtn.onclick = () => {
+        const close = () => {
             modal.classList.add('hidden');
+            window.removeEventListener('keydown', handleEsc);
         };
-
         const handleEsc = (e) => {
-            if (e.code === 'Escape' && !modal.classList.contains('hidden')) {
-                modal.classList.add('hidden');
-                window.removeEventListener('keydown', handleEsc);
-            }
+            if (e.code === 'Escape') close();
         };
+        closeBtn.onclick = close;
         window.addEventListener('keydown', handleEsc);
+    }
+
+    isSettingsOpen() {
+        const modal = document.getElementById('audio-modal');
+        return !!modal && !modal.classList.contains('hidden');
     }
 
     /**
@@ -3451,6 +3571,14 @@ class Game {
 
         this.showingCharacterSelect = false;
 
+        // Forget a queued Boss Rush or level select
+        this.bossRushPending = false;
+        this.pendingBossOnly = false;
+        this.currentLevel = 1;
+        this.roomNumber = 1;
+        this.currentZoneIndex = 0;
+        this.currentZone = this.zones[0];
+
         // Show title screen again with proper button handlers
         this.showTitleScreen();
     }
@@ -3479,15 +3607,6 @@ class Game {
         }
 
         this.showingCharacterSelect = false;
-
-        // Apply character to player
-        this.characterSystem.applyToPlayer(this.player);
-
-        // Apply equipped cosmetics
-        this.cosmeticsSystem.applySuitToPlayer(this.player);
-
-        // Apply meta progression bonuses
-        this.metaProgression.applyToPlayer(this.player, this);
 
         // Flash effect
         const char = this.characterSystem.getSelected();
@@ -3572,10 +3691,7 @@ class Game {
      * Start the actual gameplay
      */
     startGame() {
-        this.state = 'playing';
-        this.runStartTime = Date.now();
-        this.zoneStartTime = Date.now();
-        this.damageTakenInZone = false;
+        this.beginRun();
         const char = this.characterSystem.getSelected();
 
         // Defensive cleanup - ensure no stale handlers or callbacks
@@ -3593,28 +3709,10 @@ class Game {
         }
         this.showingCharacterSelect = false;
 
-        // Start run stats tracking
-        if (this.runStats) {
-            this.runStats.startRun(char.name);
-        }
-        this.levelStartTime = Date.now();
-        this.bossStartTime = null;
-
         // Play spawn voice line
         const isFirstRun = this.voiceSystem.runCount <= 1;
         this.voiceSystem.onSpawn(isFirstRun);
         this.voiceSystem.resetRun();
-
-        // Show touch controls for mobile gameplay
-        if (this.input.touchControls) {
-            this.input.touchControls.show();
-            // Highlight the active weapon button (default is weapon 0)
-            this.input.touchControls.setActiveWeapon(this.weaponSystem.activeIndex || 0);
-        }
-
-        // Set initial weapon style (sword, nunchucks, lightsaber)
-        const weaponStyles = ['sword', 'nunchucks', 'lightsaber'];
-        this.player.weaponStyle = weaponStyles[this.weaponSystem.activeIndex || 0];
 
         // Play simulation drop sound - you're being thrown into the AI simulation
         this.audio.playSimulationDrop();
@@ -3630,15 +3728,205 @@ class Game {
         }, 500);
 
         // Start gameplay music after the drop sound settles
+        const runId = this.runId;
         setTimeout(() => {
-            this.audio.startGameplayMusic();
+            if (this.runId === runId) this.audio.startGameplayMusic();
         }, 2500);
+    }
 
-        // Boss Rush entry point (queued from the title screen)
+    /**
+     * Everything a fresh run needs, whether it starts from the menu or from
+     * the restart button. Assumes the operative is already selected.
+     */
+    beginRun() {
+        this.clearRunState();
+        this.state = 'playing';
+        this.runStartTime = Date.now();
+        this.zoneStartTime = Date.now();
+        this.levelStartTime = Date.now();
+        this.bossStartTime = null;
+
+        // Operative, cosmetics and permanent upgrades
+        const char = this.characterSystem.getSelected();
+        const player = this.player;
+        this.characterSystem.applyToPlayer(player);
+        this.cosmeticsSystem.applySuitToPlayer(player);
+        this.metaProgression.applyToPlayer(player, this);
+        player.onDamaged = (amount) => this.onPlayerDamaged(amount);
+        player.active = true;
+
+        // Later starts (level select) get resources to match
+        const skipped = this.currentLevel - 1;
+        this.cycles.reset(
+            player.startingCycles + player.metaBonuses.startingCycles + skipped * 150
+        );
+        if (skipped > 0) this.bladeEvolution.addXP(skipped * 150);
+        this.updatePlayerBlade();
+
+        this.runStats.startRun(char.name);
+        this.passives.onRunStart();
+        this.updatePlayerModifiers();
+
+        this.enterRoom(this.pendingBossOnly);
+        this.pendingBossOnly = false;
+
+        this.player.weaponStyle = 'sword';
+        this.showControls = true;
+        if (this.input.touchControls) {
+            this.input.touchControls.show();
+            this.input.touchControls.setActiveWeapon(this.weaponSystem.activeSlot);
+        }
+
+        // Boss Rush entry point (queued from the title screen or a restart)
         if (this.bossRushPending) {
             this.bossRushPending = false;
             this.beginBossRush();
         }
+    }
+
+    /**
+     * Wipe everything that belongs to a single run
+     */
+    clearRunState() {
+        this.runId++;
+        this.runTimers = [];
+        this.isPaused = false;
+        this.showingUpgrades = false;
+        this.levelTransition = false;
+        this.levelComplete = false;
+        this.victoryActive = false;
+        this.victoryWaiting = false;
+        this.victoryWaitStartTime = null;
+        this.finalBossIntroActive = false;
+        this.finalBossIntroSequence = null;
+        this.hitStopFrames = 0;
+        this.camera.shake.trauma = 0;
+        this.input.clearBuffers();
+        this.accumulator = 0;
+
+        this.killCount = 0;
+        this.totalKills = 0;
+        this.runBossKills = 0;
+        this.rerollCount = 0;
+        this.currentKillStreak = 0;
+        this.highestKillStreak = 0;
+        this.comboCount = 0;
+        this.comboTimer = 0;
+        this.comboMilestone = 0;
+        this.comboBest = 0;
+        this.damageTakenInZone = false;
+        this.damageTakenDuringBoss = false;
+        this.bossRush = null;
+        this.levelRewards = this.createEmptyLevelRewards();
+
+        this.boss = null;
+        this.bossSpawned = false;
+        this.enemies = [];
+        this.laserProjectiles = [];
+        this.laserHits = [];
+        this.bladeWaves = [];
+        this.explosions = [];
+        this.chainLightnings = [];
+        this.floatingTexts = [];
+
+        this.bladeEvolution.reset();
+        this.upgradeSystem.reset();
+        this.dropSystem.reset();
+        this.weaponSystem.reset();
+        this.ghostSystem.reset();
+        this.activeImbue = null;
+        this.tempBuffs = {
+            damageBoost: 1.0,
+            speedBoost: 1.0,
+            xpMultiplier: 1.0,
+            shield: false,
+            shieldHits: 0,
+            invincible: false,
+            magnetRange: 60
+        };
+        this.permanentBuffs = { damage: 1.0 };
+
+        const player = this.player;
+        player.velocityX = 0;
+        player.velocityY = 0;
+        player.knockbackFrames = 0;
+        player.invincibilityFrames = 0;
+        player.isAttacking = false;
+        player.isCharging = false;
+        player.isDashing = false;
+        player.attackFrame = 0;
+        player.attackCooldown = 0;
+        player.dashCooldown = 0;
+        player.chargeLevel = 0;
+        player.specialMeter = 0;
+        player.isUsingSpecial = false;
+        player.specialTimer = 0;
+        player.groundPlatform = null;
+    }
+
+    /**
+     * Refresh the player's live multipliers. Runs every frame because
+     * upgrades, drops and low-health bonuses change them mid-fight.
+     */
+    updatePlayerModifiers() {
+        const player = this.player;
+        player.speedMult = (player.baseSpeedMultiplier || 1) *
+            this.upgradeSystem.getSpeedMultiplier(player) *
+            this.tempBuffs.speedBoost;
+        player.attackSpeedMult = Utils.clamp(
+            (player.baseAttackSpeedMultiplier || 1) *
+            this.weaponSystem.getSpeedMultiplier() *
+            this.upgradeSystem.modifiers.attackSpeedMultiplier,
+            0.5, 3
+        );
+        player.weaponRange = this.weaponSystem.getRange();
+    }
+
+    /**
+     * Side effects shared by every source of damage to the player
+     */
+    onPlayerDamaged(amount) {
+        this.runStats.recordDamageTaken(amount);
+        this.damageTakenInZone = true;
+        if (this.boss && this.boss.active) this.damageTakenDuringBoss = true;
+        this.passives.onPlayerDamaged();
+
+        // Reactive Armor: retaliate against whatever is close enough to hit back
+        const thorns = this.upgradeSystem.modifiers.thornsPercent;
+        if (thorns > 0) {
+            const px = this.player.x + this.player.width / 2;
+            const py = this.player.y + this.player.height / 2;
+            const targets = this.boss && this.boss.active
+                ? [...this.enemies, this.boss]
+                : this.enemies;
+            for (const target of targets) {
+                if (!target.active) continue;
+                const dist = Utils.distance(px, py, target.x + target.width / 2, target.y + target.height / 2);
+                if (dist < 130 + target.width / 2) target.takeDamage(Math.ceil(amount * thorns));
+            }
+            this.spawnExplosionParticles(px, py, 130);
+        }
+    }
+
+    /**
+     * Copy end-of-run totals into the stats record the leaderboards read
+     */
+    finalizeRunStats() {
+        const run = this.runStats.currentRun;
+        run.cyclesGained = Math.floor(this.cycles.totalGained);
+        run.cyclesSpent = Math.floor(this.cycles.totalSpent);
+        this.runStats.setFinalCycles(this.cycles.getCycles());
+        this.runStats.recordBladeEvolution(this.bladeEvolution.currentTier);
+    }
+
+    /**
+     * Pausing is only allowed during live play, never underneath the
+     * level-up screens, the final boss intro or the ending
+     */
+    canTogglePause() {
+        return this.state === 'playing' && !this.levelTransition && !this.showingFAQ &&
+            !this.finalBossIntroActive && !this.victoryWaiting && !this.victoryActive &&
+            !this.isSettingsOpen();
     }
 
     /**
@@ -3719,24 +4007,25 @@ class Game {
             const handleClose = () => {
                 faqModal.classList.add('hidden');
                 this.isPaused = false;
-                this.showingFAQ = false;
+                this.closeFAQ = null;
+                // Cleared a beat later so the same Escape press can't also pause
+                setTimeout(() => { this.showingFAQ = false; }, 0);
                 closeBtn.removeEventListener('click', handleClose);
                 window.removeEventListener('keydown', handleCloseKey);
             };
 
             const handleCloseKey = (e) => {
-                if (e.code === 'KeyH' || e.code === 'Escape' || e.code === 'Space') {
+                // H is handled by the toggle in update()
+                if (e.code === 'Escape' || e.code === 'Space') {
                     handleClose();
                 }
             };
 
+            this.closeFAQ = handleClose;
             closeBtn.addEventListener('click', handleClose);
             window.addEventListener('keydown', handleCloseKey);
-        } else {
-            // Close FAQ
-            faqModal.classList.add('hidden');
-            this.isPaused = false;
-            this.showingFAQ = false;
+        } else if (this.closeFAQ) {
+            this.closeFAQ();
         }
     }
 
@@ -3773,6 +4062,14 @@ class Game {
      */
     onEnemyDeath(enemy) {
         this.achievements.count('kills', this);
+        this.awardKill(enemy);
+
+        // Dead enemies leave the list before the 3D renderer sees them,
+        // so their burst has to start here
+        if (this.renderer3d && this.renderer3d.enabled) {
+            this.renderer3d.spawnBurst(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2,
+                enemy.colorVariant.main, 18, 6);
+        }
 
         if (!enemy.elite) return;
         this.achievements.count('elitesKilled', this);
@@ -3780,10 +4077,11 @@ class Game {
         const cx = enemy.x + enemy.width / 2;
         const cy = enemy.y + enemy.height / 2;
 
+        // Corrupted elites burst with boss-tier loot; the others still pay well
+        this.dropSystem.rollDrops(cx, cy, enemy.elite === 'corrupted' ? 'boss' : 'elite');
+
         switch (enemy.elite) {
             case 'corrupted':
-                // Guaranteed boss-tier loot burst
-                this.dropSystem.rollDrops(cx, cy, 'boss');
                 this.hud.addMessage('ELITE PURGED — LOOT SECURED', 'success');
                 break;
 
@@ -3827,6 +4125,7 @@ class Game {
                     mini.maxHealth = mini.health;
                     mini.damage = Math.max(4, Math.floor(enemy.damage * 0.5));
                     mini.speed = enemy.speed * 1.3;
+                    mini.rewardScale = 0.4;
                     mini.velocityX = dir * 5;
                     mini.velocityY = -6;
                     this.enemies.push(mini);
@@ -3864,7 +4163,7 @@ class Game {
         this.interactables = this.interactables.filter(i => i.type === 'health_potion');
 
         this.hud.addMessage('◈ BOSS RUSH — FIVE GUARDIANS, ONE ARENA ◈', 'warning');
-        setTimeout(() => this.spawnRushBoss(), 1500);
+        this.later(() => this.spawnRushBoss(), 90);
     }
 
     spawnRushBoss() {
@@ -3904,12 +4203,13 @@ class Game {
 
         const remaining = this.bossRush.sequence.length - this.bossRush.index;
         this.hud.addMessage(`GUARDIAN DOWN — ${remaining} REMAIN`, 'evolution');
-        setTimeout(() => this.spawnRushBoss(), 2500);
+        this.later(() => this.spawnRushBoss(), 150);
     }
 
     finishBossRush() {
         const timeMs = Date.now() - this.bossRush.startTime;
         this.bossRush.active = false;
+        this.bossSpawned = true; // The arena stays quiet until the menu returns
 
         this.achievements.unlock('boss_rush_complete', this);
         const result = this.leaderboard.submitBossRush(
@@ -3927,13 +4227,11 @@ class Game {
         // Cores payout scales with speed (faster = more)
         const cores = Math.max(50, Math.floor(300 - timeMs / 2000));
         this.metaProgression.dataCores += cores;
+        this.metaProgression.totalDataCoresEarned += cores;
         this.metaProgression.saveToStorage();
         this.hud.addMessage(`+${cores} DATA CORES`, 'success');
 
-        setTimeout(() => {
-            this.bossRush = null;
-            this.returnToMainMenu();
-        }, 5000);
+        this.later(() => this.returnToMainMenu(), 300);
     }
 
     /* ============================================================
@@ -4009,6 +4307,54 @@ class Game {
      */
     triggerHitStop(frames) {
         this.hitStopFrames = Math.max(this.hitStopFrames, frames);
+    }
+
+    /**
+     * Feedback for a blade hit. Freeze, shake and sound all scale from the
+     * same weight, so a heavier attack always feels heavier.
+     */
+    bladeImpact(weight, isCrit, killed) {
+        const dir = this.player.facingRight ? 1 : -1;
+        const freeze = [3, 5, 7, 10][weight] + (isCrit ? 2 : 0) + (killed ? 3 : 0);
+        this.triggerHitStop(Math.min(13, freeze));
+
+        const trauma = 0.2 + weight * 0.1 + (isCrit ? 0.1 : 0) + (killed ? 0.12 : 0);
+        this.camera.addImpact(trauma, dir, 0, 3 + weight * 2);
+
+        this.audio.playHit(isCrit, weight);
+
+        // Full-screen flash is reserved for hits that matter
+        if (isCrit || killed || weight >= 2) {
+            this.renderer.flash(isCrit ? '#ffffff' : this.bladeEvolution.getBladeColor(), isCrit ? 0.3 : 0.15);
+        }
+    }
+
+    /**
+     * Shake and shove for the player being hit from sourceX
+     */
+    playerImpact(sourceX, trauma) {
+        const dir = Math.sign((this.player.x + this.player.width / 2) - sourceX) || 1;
+        this.camera.addImpact(trauma, dir, 0, 6);
+        this.player.applyKnockback(sourceX);
+    }
+
+    /**
+     * Turn the boss's requested adds into weak drones (three alive at most)
+     */
+    spawnBossAdds() {
+        const boss = this.boss;
+        if (boss.pendingAdds.length === 0) return;
+        for (const spot of boss.pendingAdds.splice(0)) {
+            if (this.enemies.filter(e => e.active && e.isBossAdd).length >= 3) break;
+            const add = new Enemy(Utils.clamp(spot.x - 18, 40, this.currentRoom.width - 76), spot.y, 'drone');
+            add.isBossAdd = true;
+            add.rewardScale = 0.4; // Weak and endless, so worth less
+            add.health = add.maxHealth = 30;
+            add.damage = Math.max(4, Math.floor(boss.damage * 0.4));
+            this.enemies.push(add);
+            this.maxEnemiesInLevel++;
+        }
+        boss.phaseAnnouncement = 'ADDS SPAWNED!';
     }
 
     /**
@@ -4132,8 +4478,8 @@ class Game {
      * Update game state
      */
     update(deltaTime) {
-        // Update input state
-        this.input.update();
+        // Update input state (presses made during hit-stop are kept, not lost)
+        this.input.update(this.hitStopFrames > 0);
 
         // Update cutscene if playing
         if (this.cutsceneSystem && this.cutsceneSystem.isPlaying()) {
@@ -4160,7 +4506,7 @@ class Game {
         }
 
         // Handle FAQ toggle with H key (works anytime during gameplay)
-        if (this.state === 'playing' && this.input.isKeyJustPressed('KeyH') && !this.showingUpgrades) {
+        if (this.input.isKeyJustPressed('KeyH') && (this.closeFAQ || this.canTogglePause())) {
             this.toggleFAQ();
         }
 
@@ -4173,8 +4519,13 @@ class Game {
         // while rendering continues. Sells the weight of every hit.
         if (this.hitStopFrames > 0) {
             this.hitStopFrames--;
+            this.camera.updateShake();
             return;
         }
+
+        // Delayed gameplay events (boss arrivals, level-complete screens)
+        this.updateRunTimers();
+        if (this.isPaused || this.state !== 'playing') return;
 
         // Weapon switching with 1, 2, 3 keys
         // Weapon styles: 0 = sword, 1 = nunchucks, 2 = lightsaber
@@ -4210,6 +4561,8 @@ class Game {
 
         // Update player
         if (this.player && this.player.active) {
+            this.updatePlayerModifiers();
+
             // Store previous position for cycle cost calculation
             const prevX = this.player.x;
 
@@ -4227,26 +4580,29 @@ class Game {
                 );
             }
 
-            // Calculate movement cost (skip in god mode)
-            if (!this.godMode) {
+            if (this.player.justJumped) this.audio.playJump();
+
+            // Cycle costs (free in god mode and once the level is won)
+            if (!this.godMode && !this.levelComplete) {
                 const moveDistance = Math.abs(this.player.x - prevX);
                 if (moveDistance > 0.1) {
                     this.cycles.spendMove(moveDistance);
                 }
-
-                // Jump cost
-                if (this.input.isActionJustPressed('jump') && this.player.coyoteTime > 0) {
+                if (this.player.justJumped) {
                     this.cycles.spendJump();
                 }
-
-                // Attack cost
-                if (this.input.isActionJustPressed('attack')) {
-                    this.cycles.spendAttack();
+                // Charged when a swing really starts, however it was triggered
+                if (this.player.isAttacking && this.player.attackFrame === 1) {
+                    const kind = `${this.weaponSystem.activeSlot}-${this.player.chargeLevel > 0 ? 'charged' : 'quick'}`;
+                    this.cycles.spendAttack(this.passives.onSwing(kind));
+                    this.runStats.recordAttack();
                 }
             }
 
             // Keep player in bounds
             this.player.x = Utils.clamp(this.player.x, 0, this.currentRoom.width - this.player.width);
+
+            this.checkHazards();
 
             // Check for death by falling
             if (this.player.y > this.currentRoom.height + 100) {
@@ -4299,7 +4655,7 @@ class Game {
                             this.triggerHitStop(4);
                             this.audio.onPlayerDamage();
                             this.cycles.applyDamagePenalty();
-                            this.camera.addShake(4, 8);
+                            this.playerImpact(bolt.x - bolt.vx * 4, 0.35);
                             this.renderer.flash(GAME_CONFIG.COLORS.MAGENTA, 0.3);
                             this.breakCombo();
                             this.currentKillStreak = 0;
@@ -4321,7 +4677,7 @@ class Game {
                             this.voiceSystem.onPlayerDamage();
                         }
                         this.cycles.applyDamagePenalty();
-                        this.camera.addShake(5, 10);
+                        this.playerImpact(enemy.x + enemy.width / 2, 0.4);
                         this.renderer.flash(GAME_CONFIG.COLORS.MAGENTA, 0.3);
                         this.currentKillStreak = 0; // Reset kill streak on damage
                         this.breakCombo();
@@ -4334,9 +4690,11 @@ class Game {
             }
         }
 
-        // Centralized death effects (all kill paths: blade, waves, lasers, DoT)
-        for (const e of this.enemies) {
-            if (!e.active && !e._deathHandled) {
+        // Centralized death effects (all kill paths: blade, waves, lasers, DoT).
+        // Repeats because a volatile elite's blast can kill others in turn.
+        let newlyDead;
+        while ((newlyDead = this.enemies.filter(e => !e.active && !e._deathHandled)).length > 0) {
+            for (const e of newlyDead) {
                 e._deathHandled = true;
                 this.onEnemyDeath(e);
             }
@@ -4379,12 +4737,34 @@ class Game {
                     this.audio.playPlayerHurt();
                     this.triggerHitStop(5);
                     this.cycles.applyDamagePenalty();
-                    this.camera.addShake(8, 15);
+                    this.playerImpact(this.boss.x + this.boss.width / 2, 0.5);
                     this.renderer.flash(GAME_CONFIG.COLORS.MAGENTA, 0.4);
                     this.damageTakenDuringBoss = true; // Track for damageless unlock
                     this.currentKillStreak = 0; // Reset kill streak on damage
                         this.breakCombo();
                     // Check for death immediately after taking damage
+                    if (this.player.health <= 0) {
+                        this.handlePlayerDeath('boss');
+                    }
+                }
+            }
+
+            this.spawnBossAdds();
+
+            // Ground eruptions hurt the player for one frame when they go off
+            for (const zone of this.boss.eruptions) {
+                this.spawnExplosionParticles(zone.x + zone.width / 2, zone.y + zone.height / 2, zone.width / 2);
+                this.camera.addImpact(0.2);
+                if (!this.player.active || !Utils.rectsOverlap(zone, this.player.getBounds())) continue;
+                const actualDamage = this.calculateDamageTaken(this.boss.damage * 0.5);
+                if (actualDamage > 0 && this.player.takeDamage(actualDamage)) {
+                    this.audio.playPlayerHurt();
+                    this.triggerHitStop(5);
+                    this.cycles.applyDamagePenalty();
+                    this.playerImpact(zone.x + zone.width / 2, 0.45);
+                    this.damageTakenDuringBoss = true;
+                    this.currentKillStreak = 0;
+                    this.breakCombo();
                     if (this.player.health <= 0) {
                         this.handlePlayerDeath('boss');
                     }
@@ -4402,7 +4782,7 @@ class Game {
                             this.audio.playPlayerHurt();
                     this.triggerHitStop(5);
                             this.cycles.applyDamagePenalty();
-                            this.camera.addShake(4, 8);
+                            this.playerImpact(proj.x - proj.vx * 4, 0.35);
                             this.damageTakenDuringBoss = true; // Track for damageless unlock
                             this.currentKillStreak = 0; // Reset kill streak on damage
                         this.breakCombo();
@@ -4418,9 +4798,17 @@ class Game {
 
         // Check for boss death
         if (this.boss && !this.boss.active && !this.levelComplete) {
-            // Boss defeated!
+            // Boss defeated! Its summoned drones go down with it
+            for (const e of this.enemies) {
+                if (e.isBossAdd) {
+                    e.active = false;
+                    e._deathHandled = true; // Not a player kill
+                }
+            }
             this.cycles.gain(this.boss.cycleReward);
             this.totalKills++;
+            this.runBossKills++;
+            this.runStats.recordKill('boss');
             this.achievements.count('bossKills', this);
             if (!this.damageTakenDuringBoss) {
                 this.achievements.unlock('boss_no_hit', this);
@@ -4467,6 +4855,8 @@ class Game {
                 xpMultiplier *= (1 + this.player.characterSpecial.xpBonus);
             }
             xpMultiplier *= this.tempBuffs.xpMultiplier;
+            xpMultiplier *= 1 + (this.player.metaBonuses?.xpBonus || 0);
+            xpMultiplier *= this.passives.getXpMultiplier();
             const bossXp = Math.floor(50 * xpMultiplier);
             this.addBladeXP(bossXp);
             this.trackReward('xp', { amount: bossXp });
@@ -4530,8 +4920,11 @@ class Game {
 
             // If didn't click on an interactable, treat as attack
             if (!mouseClickedOnInteractable && this.player && this.player.active) {
-                this.player.attack();
+                this.input.bufferAction('click');
             }
+        }
+        if (this.input.isBuffered('click') && this.player && this.player.active && this.player.attack()) {
+            this.input.consumeBuffer('click');
         }
 
         // Handle keyboard/button interaction (original method)
@@ -4557,6 +4950,9 @@ class Game {
         // Update room
         if (this.currentRoom) {
             this.currentRoom.update(deltaTime);
+            if (this.player && this.player.active) {
+                this.physics.carryWithPlatform(this.player);
+            }
         }
 
         // Update cycles
@@ -4589,7 +4985,7 @@ class Game {
         }
 
         // Check for cycle depletion
-        if (this.cycles.isDepleted()) {
+        if (this.cycles.isDepleted() && !this.levelComplete) {
             this.handleCycleDepletion();
         }
 
@@ -4622,51 +5018,17 @@ class Game {
         const attackBounds = this.player.getAttackBounds();
         if (!attackBounds) return;
 
-        // Get damage with weapon multiplier AND upgrade multipliers
-        const baseDamage = 25;
-        const weaponMultiplier = this.weaponSystem.getDamageMultiplier();
-        const bladeMultiplier = this.bladeEvolution.getDamageMultiplier();
-        const upgradeMultiplier = this.upgradeSystem.getDamageMultiplier(this.player);
-
-        // Apply temp buffs and permanent buffs
-        const tempDamageBoost = this.tempBuffs.damageBoost || 1.0;
-        const permDamageBoost = this.permanentBuffs.damage || 1.0;
-
-        // Character special: Blitz speed damage bonus
-        let speedBonus = 1.0;
-        if (this.player.characterSpecial?.speedDamageBonus) {
-            const speedPercent = Math.abs(this.player.velocityX) / 8; // Max speed ~8
-            speedBonus = 1 + speedPercent * 0.5; // Up to +50% at max speed
-        }
-
-        // Meta progression damage bonus
-        const metaDamageBoost = 1 + (this.player.metaBonuses?.damageBonus || 0);
-
-        // Charged attack multiplier
-        const chargeMultiplier = this.player.getChargeDamageMultiplier ? this.player.getChargeDamageMultiplier() : 1.0;
-
-        // Special ability (limit break) multiplier — scales with level so the
-        // limit break stays impactful late-game (+0.35x per level, capped 6x).
-        const specialMultiplier = this.player.isUsingSpecial
-            ? Math.min(6.0, 2.0 + (this.currentLevel - 1) * 0.35)
-            : 1.0;
-
-        // Calculate damage with potential crit
-        let rawDamage = baseDamage * weaponMultiplier * bladeMultiplier * upgradeMultiplier * tempDamageBoost * permDamageBoost * speedBonus * metaDamageBoost * chargeMultiplier * specialMultiplier;
-
-        // Character special: Phantom's crit chance
-        let extraCritChance = this.player.characterSpecial?.critChance || 0;
-
-        // Meta progression crit bonus
-        extraCritChance += (this.player.metaBonuses?.critBonus || 0);
-
-        const { damage: finalDamage, isCrit } = this.upgradeSystem.calculateDamage(rawDamage, extraCritChance);
-
-        // God mode - massive damage
-        const godModeMultiplier = this.godMode ? 100 : 1;
-        const damage = Math.floor(finalDamage * godModeMultiplier);
+        const { damage: swingDamage, isCrit: swingCrit } = this.computePlayerDamage();
 
         const tier = this.bladeEvolution.getCurrentTier();
+
+        // One swing connects with each target once; the weight of the hit
+        // comes from the charge level
+        const swingId = this.player.swingId;
+        const hit = {
+            weight: this.player.chargeLevel || 0,
+            iframes: Math.max(4, Math.round(20 / (this.player.attackSpeedMult || 1)))
+        };
 
         // Track hits for chain ability
         const hitEnemies = [];
@@ -4674,21 +5036,25 @@ class Game {
 
         // Check regular enemies
         for (const enemy of this.enemies) {
-            if (!enemy.active || enemy.invincibilityFrames > 0) continue;
+            if (!enemy.active || enemy.invincibilityFrames > 0 || enemy.lastSwingId === swingId) continue;
 
             const enemyBounds = enemy.getBounds();
 
             if (Utils.rectsOverlap(attackBounds, enemyBounds)) {
+                const isCrit = this.passives.consumeFirstHitCrit() || swingCrit;
+                const critFix = isCrit && !swingCrit ? this.upgradeSystem.modifiers.critMultiplier : 1;
+                const damage = Math.floor(swingDamage * critFix * this.passives.getTargetMultiplier(enemy));
+
                 // Hit the enemy with blade damage (pass isCrit for dramatic effects)
-                const killed = enemy.takeDamage(damage, isCrit);
+                enemy.lastSwingId = swingId;
+                hit.dir = Math.sign(enemyBounds.x + enemyBounds.width / 2 - this.player.x - this.player.width / 2);
+                const killed = enemy.takeDamage(damage, isCrit, hit);
                 totalDamageDealt += damage;
+                this.runStats.recordDamageDealt(damage);
                 hitEnemies.push({ enemy, x: enemy.x, y: enemy.y, killed });
 
-                // Hit-stop: brief freeze frames sell the impact
-                this.triggerHitStop(killed ? 5 : (isCrit ? 4 : 2));
-
-                // Play hit sound
-                this.audio.playHit(isCrit);
+                // Hit-stop, camera kick and sound, scaled to the hit
+                this.bladeImpact(hit.weight, isCrit, killed);
 
                 // Crit indicator
                 if (isCrit) {
@@ -4709,6 +5075,7 @@ class Game {
                     const knockDir = Math.sign(enemy.x - this.player.x) || 1;
                     enemy.velocityX = knockDir * 15;
                     enemy.velocityY = -8;
+                    enemy.hitstunFrames = Math.max(enemy.hitstunFrames, 20);
                 }
 
                 // Magic Imbue effects
@@ -4757,61 +5124,14 @@ class Game {
                         this.spawnTeleportParticles(enemy.x, enemy.y);
                     }
 
-                    // Combo: chain the kill before computing rewards
-                    this.registerComboKill();
-                    const comboMultiplier = this.getComboMultiplier();
-
-                    // Gain cycles from kill (with upgrade multiplier + meta bonus + character bonus + combo)
-                    const metaCycleBonus = 1 + (this.player.metaBonuses?.cycleBonus || 0);
-                    const charCycleBonus = 1 + (this.player.characterSpecial?.cycleBonus || 0);
-                    const cycleGain = Math.floor(50 * this.upgradeSystem.modifiers.cycleGainMultiplier * metaCycleBonus * charCycleBonus * comboMultiplier);
-                    this.cycles.gain(cycleGain);
-                    this.killCount++;
-                    this.totalKills++;
-                    this.currentKillStreak++;
-                    this.highestKillStreak = Math.max(this.highestKillStreak, this.currentKillStreak);
-
-                    // Voice line for high kill streaks
-                    this.voiceSystem.onKillStreak(this.currentKillStreak);
-
-                    // Track rewards for level summary
-                    this.trackReward('cycles', { amount: cycleGain });
-                    this.trackReward('kill', {});
-
-                    // Add special meter on kill
-                    this.player.addSpecialMeter(10);
-
-                    // Heal player on kill (base 10 + character kill heal bonus)
-                    const baseHeal = 10;
-                    const killHealBonus = this.player.characterSpecial?.killHeal || 0;
-                    const healAmount = baseHeal + killHealBonus;
-                    this.player.health = Math.min(this.player.health + healAmount, this.player.maxHealth);
-
-                    // Gain blade XP from kill (with upgrade multiplier + character + meta bonus)
-                    let xpMultiplier = this.upgradeSystem.modifiers.xpMultiplier;
-                    if (this.player.characterSpecial?.xpBonus) {
-                        xpMultiplier *= (1 + this.player.characterSpecial.xpBonus);
-                    }
-                    xpMultiplier *= this.tempBuffs.xpMultiplier;
-                    xpMultiplier *= (1 + (this.player.metaBonuses?.xpBonus || 0));
-                    xpMultiplier *= comboMultiplier;
-                    const xpGain = Math.floor(10 * xpMultiplier);
-                    this.addBladeXP(xpGain);
-                    this.trackReward('xp', { amount: xpGain });
-
-                    // Roll for drops
-                    this.dropSystem.rollDrops(enemy.x, enemy.y, 'normal');
                 }
 
-                // Visual feedback - use blade color (extra shake for crits)
-                this.camera.addShake(isCrit ? 6 : 3, isCrit ? 10 : 5);
-                this.renderer.flash(isCrit ? '#ffffff' : this.bladeEvolution.getBladeColor(), isCrit ? 0.4 : 0.2);
             }
         }
 
         // Chain ability - chain damage to nearby enemies
         if (this.bladeEvolution.hasAbility('chain') && hitEnemies.length > 0 && tier.chainRange) {
-            this.triggerChainDamage(hitEnemies, damage * tier.chainDamage, tier.chainRange, tier.maxChains || 2);
+            this.triggerChainDamage(hitEnemies, swingDamage * tier.chainDamage, tier.chainRange, tier.maxChains || 2);
         }
 
         // Lifesteal from blade ability
@@ -4839,16 +5159,24 @@ class Game {
         }
 
         // Check boss
-        if (this.boss && this.boss.active && this.boss.invincibilityFrames <= 0) {
+        if (this.boss && this.boss.active && this.boss.invincibilityFrames <= 0 &&
+            !this.boss.isEntering && this.boss.lastSwingId !== swingId) {
             const bossBounds = this.boss.getBounds();
 
             if (Utils.rectsOverlap(attackBounds, bossBounds)) {
-                // Hit the boss with blade damage + upgrade multipliers
-                const bossDamage = Math.floor(20 * bladeMultiplier * upgradeMultiplier);
-                const killed = this.boss.takeDamage(bossDamage);
+                // Bosses take the same full damage as everything else
+                const isCrit = this.passives.consumeFirstHitCrit() || swingCrit;
+                const critFix = isCrit && !swingCrit ? this.upgradeSystem.modifiers.critMultiplier : 1;
+                const bossDamage = Math.floor(swingDamage * critFix * this.passives.getTargetMultiplier(this.boss));
+                this.boss.lastSwingId = swingId;
+                hit.iframes = Math.max(4, Math.round(hit.iframes * 0.75));
+                const killed = this.boss.takeDamage(bossDamage, hit);
+                this.runStats.recordDamageDealt(bossDamage);
+                if (isCrit) this.spawnCritText(this.boss.x, this.boss.y - 20, bossDamage);
 
-                // Hit-stop: long freeze on a boss kill, tap on a normal hit
-                this.triggerHitStop(killed ? 18 : 2);
+                // Same impact scale as enemies, plus a long freeze on the kill
+                this.bladeImpact(hit.weight, isCrit, killed);
+                if (killed) this.triggerHitStop(18);
 
                 // Weapon ability: Razor bleed on boss (DoT that inherits crit!)
                 const bossWeaponTier = this.weaponSystem.getActiveTierData();
@@ -4871,21 +5199,18 @@ class Game {
                     this.triggerExplosion(this.boss.x, this.boss.y, tier.explosionRadius, bossDamage * tier.explosionDamage);
                 }
 
-                // Visual feedback - use blade color
-                this.camera.addShake(5, 8);
-                this.renderer.flash(this.bladeEvolution.getBladeColor(), 0.3);
             }
         }
 
         // Wave ability - spawn projectile on attack start (once per attack)
         if (this.bladeEvolution.hasAbility('wave') && this.player.attackFrame === 1) {
-            this.spawnBladeWave(tier);
+            this.spawnBladeWave(tier, swingDamage);
         }
 
         // Weapon laser ability - spawn laser on attack (once per attack)
         if (this.player.attackFrame === 1) {
             // Play swing sound
-            this.audio.playSwing(this.weaponSystem.activeWeapon);
+            this.audio.playSwing(this.weaponSystem.getActiveWeapon().type);
 
             const weaponTier = this.weaponSystem.getActiveTierData();
 
@@ -4895,10 +5220,9 @@ class Game {
                     this.player.x,
                     this.player.y,
                     this.player.facingRight,
-                    this.player
+                    swingDamage
                 );
                 this.laserProjectiles.push(...lasers);
-                this.hud.addMessage('', ''); // trigger visual without message
             }
             // Tier 4 weapons have a chance to shoot laser
             else if (weaponTier.laserChance && Math.random() < weaponTier.laserChance) {
@@ -4906,7 +5230,7 @@ class Game {
                     this.player.x,
                     this.player.y,
                     this.player.facingRight,
-                    this.player
+                    swingDamage
                 );
                 this.laserProjectiles.push(...lasers);
             }
@@ -4914,9 +5238,118 @@ class Game {
     }
 
     /**
+     * Total damage of the current swing: every multiplier in the game,
+     * in one place, used for enemies and bosses alike.
+     */
+    computePlayerDamage() {
+        const player = this.player;
+
+        // Blitz-style speed bonus: up to +50% at full sprint
+        let speedBonus = 1;
+        if (player.characterSpecial?.speedDamageBonus) {
+            speedBonus = 1 + Math.min(1, Math.abs(player.velocityX) / 8) * 0.5;
+        }
+
+        // Limit break scales with level so it stays impactful late
+        const specialMultiplier = player.isUsingSpecial
+            ? Math.min(6, 2 + (this.currentLevel - 1) * 0.35)
+            : 1;
+
+        const raw = 25 *
+            (player.baseDamageMultiplier || 1) *
+            this.weaponSystem.getDamageMultiplier() *
+            this.bladeEvolution.getDamageMultiplier() *
+            this.upgradeSystem.getDamageMultiplier(player) *
+            this.passives.getDamageMultiplier() *
+            this.tempBuffs.damageBoost *
+            this.permanentBuffs.damage *
+            (1 + (player.metaBonuses?.damageBonus || 0)) *
+            player.getChargeDamageMultiplier() *
+            speedBonus * specialMultiplier;
+
+        const critChance = (player.characterSpecial?.critChance || 0) +
+            (player.metaBonuses?.critBonus || 0);
+        const { damage, isCrit } = this.upgradeSystem.calculateDamage(raw, critChance);
+        return { damage: Math.floor(damage * (this.godMode ? 100 : 1)), isCrit };
+    }
+
+    /**
+     * Pay out a kill: combo, cycles, XP, healing, limit break and loot.
+     * Runs for every kill, no matter which weapon or effect landed it.
+     */
+    awardKill(enemy) {
+        const player = this.player;
+        const scale = enemy.rewardScale || 1;
+
+        this.registerComboKill();
+        const combo = this.getComboMultiplier();
+
+        this.killCount++;
+        this.totalKills++;
+        this.currentKillStreak++;
+        this.highestKillStreak = Math.max(this.highestKillStreak, this.currentKillStreak);
+        if (this.currentKillStreak === 10 || this.currentKillStreak === 50) {
+            this.achievements.checkMeta(this);
+        }
+        this.voiceSystem.onKillStreak(this.currentKillStreak);
+        this.runStats.recordKill(enemy.type);
+        this.trackReward('kill', {});
+
+        const cycleGain = Math.floor(
+            40 * scale * combo *
+            this.upgradeSystem.modifiers.cycleGainMultiplier *
+            (1 + (player.metaBonuses?.cycleBonus || 0)) *
+            (1 + (player.characterSpecial?.cycleBonus || 0))
+        );
+        this.cycles.gain(cycleGain);
+        this.trackReward('cycles', { amount: cycleGain });
+
+        const xpGain = Math.floor(
+            10 * scale * combo *
+            this.upgradeSystem.modifiers.xpMultiplier *
+            this.passives.getXpMultiplier() *
+            this.tempBuffs.xpMultiplier *
+            (1 + (player.metaBonuses?.xpBonus || 0)) *
+            (1 + (player.characterSpecial?.xpBonus || 0))
+        );
+        this.addBladeXP(xpGain);
+        this.trackReward('xp', { amount: xpGain });
+
+        player.addSpecialMeter(10 * scale);
+        if (player.active) {
+            const heal = (10 + (player.characterSpecial?.killHeal || 0)) * scale;
+            player.health = Math.min(player.health + heal, player.maxHealth);
+        }
+        this.dropSystem.rollDrops(enemy.x, enemy.y, 'normal');
+    }
+
+    /**
+     * Electrified floor strips: a jolt, a hop, and brief invincibility
+     */
+    checkHazards() {
+        const player = this.player;
+        if (!this.currentRoom || !player.active || player.invincibilityFrames > 0) return;
+        const bounds = player.getBounds();
+        const strip = this.currentRoom.getHazards().find(h => Utils.rectsOverlap(bounds, h.getBounds()));
+        if (!strip) return;
+
+        const damage = this.calculateDamageTaken(5 + this.currentLevel * 0.5);
+        if (damage <= 0 || !player.takeDamage(damage)) return;
+        player.velocityY = -9;
+        player.isGrounded = false;
+        this.audio.playPlayerHurt();
+        this.cycles.applyDamagePenalty();
+        this.camera.addShake(4, 8);
+        this.renderer.flash('#ff0044', 0.3);
+        this.breakCombo();
+        this.currentKillStreak = 0;
+        if (player.health <= 0) this.handlePlayerDeath('fall');
+    }
+
+    /**
      * Spawn a blade wave projectile
      */
-    spawnBladeWave(tier) {
+    spawnBladeWave(tier, swingDamage) {
         // Character special: Nova's wave bonus
         let waveBonus = 1.0;
         if (this.player.characterSpecial?.waveBonus) {
@@ -4930,7 +5363,7 @@ class Game {
             vy: 0,
             width: 40,
             height: 20,
-            damage: Math.floor(25 * this.bladeEvolution.getDamageMultiplier() * (tier.waveDamage || 0.5) * waveBonus),
+            damage: Math.floor(swingDamage * (tier.waveDamage || 0.5) * waveBonus),
             color: tier.waveColor || tier.color,
             lifetime: 60,
             active: true
@@ -5040,6 +5473,7 @@ class Game {
      * Spawn teleport particles
      */
     spawnTeleportParticles(x, y) {
+        if (!this.bladeWaves) this.bladeWaves = [];
         for (let i = 0; i < 15; i++) {
             const angle = Math.random() * Math.PI * 2;
             const speed = Utils.random(2, 5);
@@ -5063,6 +5497,11 @@ class Game {
      * Calculate actual damage taken after reductions
      */
     calculateDamageTaken(baseDamage) {
+        // The level is already won; nothing may take that away
+        if (this.levelComplete) {
+            return 0;
+        }
+
         // God mode - no damage
         if (this.godMode) {
             return 0;
@@ -5160,12 +5599,14 @@ class Game {
                 if (!wave.active) continue;
 
                 wave.x += wave.vx;
+                wave.y += wave.vy || 0;
                 wave.lifetime--;
 
                 if (wave.lifetime <= 0) {
                     wave.active = false;
                     continue;
                 }
+                if (wave.isParticle) continue; // visual only
 
                 // Check collision with enemies
                 for (const enemy of this.enemies) {
@@ -5538,6 +5979,22 @@ class Game {
                 return; // skip this frame; next frame renders 2D cleanly
             }
 
+            // Enemy health bars. AXIOM sees everyone's, others see wounded ones
+            const seeAll = this.passives.has('omniscience');
+            for (const enemy of this.enemies) {
+                if (!enemy.active) continue;
+                enemy.renderHealthBar(ctx, this.camera.worldToScreen(enemy.x, enemy.y));
+                if (seeAll) {
+                    const pos = this.camera.worldToScreen(enemy.x + enemy.width / 2, enemy.y - 16);
+                    ctx.save();
+                    ctx.font = 'bold 11px "Courier New", monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillStyle = '#00ff00';
+                    ctx.fillText(Math.ceil(enemy.health), pos.x, pos.y);
+                    ctx.restore();
+                }
+            }
+
             // Interaction prompts still draw on the overlay canvas
             for (const interactable of this.interactables) {
                 if (interactable.active && !interactable.used && !interactable.autoCollect &&
@@ -5738,6 +6195,7 @@ class Game {
             ['A / D', 'Move'],
             ['SPACE / W', 'Jump (hold = higher)'],
             ['SHIFT', 'Dash (i-frames)'],
+            ['S', 'Drop through platform'],
             ['WALL + SPACE', 'Wall jump'],
             ['E / ←', 'Interact']
         ];
@@ -5769,16 +6227,35 @@ class Game {
         ctx.strokeStyle = 'rgba(0, 240, 255, 0.25)';
         ctx.beginPath();
         ctx.moveTo(centerX, centerY - 90);
-        ctx.lineTo(centerX, centerY + 60);
+        ctx.lineTo(centerX, centerY + 85);
         ctx.stroke();
+
+        // Current build
+        const build = [...new Set(this.upgradeSystem.activeUpgrades.map(u => u.name))]
+            .map(name => {
+                const n = this.upgradeSystem.activeUpgrades.filter(u => u.name === name).length;
+                return n > 1 ? `${name} x${n}` : name;
+            });
+        if (build.length > 0) {
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 14px "Courier New", monospace';
+            ctx.fillStyle = '#00ff88';
+            ctx.fillText('PROTOCOLS', centerX, centerY + 205);
+            ctx.font = '13px "Courier New", monospace';
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+            for (let i = 0; i < build.length; i += 4) {
+                ctx.fillText(build.slice(i, i + 4).join('  ·  '), centerX, centerY + 227 + (i / 4) * 19);
+            }
+        }
 
         // Resume / menu options
         ctx.textAlign = 'center';
         ctx.font = '16px "Courier New", monospace';
         ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
         ctx.fillText('ESC or P to resume', centerX, centerY + 110);
+        ctx.fillText('O for Settings (sound, screen shake, flashing)', centerX, centerY + 138);
         ctx.fillStyle = GAME_CONFIG.COLORS.MAGENTA;
-        ctx.fillText('M for Main Menu', centerX, centerY + 138);
+        ctx.fillText('M for Main Menu', centerX, centerY + 166);
 
         ctx.restore();
     }
@@ -5816,6 +6293,12 @@ class Game {
     handlePlayerDeath(cause = 'enemy') {
         // Prevent multiple death triggers - check both active and state
         if (this.state === 'gameover') return;
+
+        // Nothing queued by this run may fire over the results screen
+        this.runTimers = [];
+        this.isPaused = false;
+        this.passives.onDeath();
+        if (this.finalBossIntroActive) this.finalBossIntroActive = false;
 
         this.player.active = false;
         this.state = 'gameover';
@@ -5856,7 +6339,7 @@ class Game {
         }
 
         // Record death for character unlock tracking
-        const roomId = `level_${this.currentLevel}_room_${this.roomNumber || 1}`;
+        const roomId = this.getRoomId();
         const bossId = (cause === 'boss' && this.boss) ? this.getBossId() : null;
         this.characterSystem.recordDeath(roomId, bossId);
 
@@ -5895,19 +6378,18 @@ class Game {
         const bladeEl = document.getElementById('gameover-blade');
 
         // Award data cores for this run
-        const bossKills = Math.floor(this.currentLevel / 3); // Rough estimate
         const coresEarned = this.metaProgression.awardDataCores(
             this.currentLevel,
             this.totalKills,
-            bossKills
+            this.runBossKills
         );
+        this.showNextUpgradeGoal(coresEarned);
 
         // End run stats (completed = false for game over)
         let leaderboardResults = { submissions: [], newRecords: [] };
         try {
-            const finalCycles = this.cycles?.getCycles() || 0;
             if (this.runStats) {
-                this.runStats.setFinalCycles(finalCycles);
+                this.finalizeRunStats();
                 const runSummary = this.runStats.endRun(false, this.currentLevel);
                 // Submit to all applicable leaderboards (furthest_level, ghost_master, etc.)
                 leaderboardResults = this.leaderboard.submitRun(runSummary);
@@ -5921,9 +6403,9 @@ class Game {
             const newUnlocks = this.characterSystem.updateStats({
                 level: this.currentLevel,
                 kills: this.totalKills,
-                cyclesCollected: this.runStats?.totalCycles || 0,
+                cyclesCollected: Math.floor(this.cycles.totalGained),
                 killStreak: this.highestKillStreak,
-                bossKills: Math.floor(this.currentLevel / 3)
+                bossKills: this.runBossKills
             });
 
             // Notify about any new character unlocks
@@ -5977,8 +6459,11 @@ class Game {
             this.returnToMainMenu();
         };
 
-        // Handle key press
+        // Handle key press. The short delay and repeat check stop a jump
+        // still being mashed at the moment of death from skipping this screen.
+        const armedAt = performance.now() + 400;
         const handleKey = (e) => {
+            if (e.repeat || performance.now() < armedAt) return;
             if (this.state === 'gameover') {
                 if (e.code === 'Space' || e.code === 'Enter') {
                     e.preventDefault();
@@ -5996,6 +6481,28 @@ class Game {
     }
 
     /**
+     * Results screen: what this run earned, and how close the next
+     * permanent upgrade is
+     */
+    showNextUpgradeGoal(coresEarned) {
+        const el = document.getElementById('gameover-goal');
+        if (!el) return;
+        const meta = this.metaProgression;
+        const next = meta.upgrades
+            .filter(u => meta.getUpgradeLevel(u.id) < u.maxLevel)
+            .map(u => ({ name: u.name, cost: u.cost[meta.getUpgradeLevel(u.id)] }))
+            .sort((a, b) => a.cost - b.cost)[0];
+
+        let goal = 'ALL UPGRADES INSTALLED';
+        if (next) {
+            goal = meta.dataCores >= next.cost
+                ? `${next.name} READY TO INSTALL — SEE MAIN MENU`
+                : `${next.cost - meta.dataCores} MORE FOR ${next.name}`;
+        }
+        el.textContent = `+${coresEarned} DATA CORES (${meta.dataCores} BANKED) · ${goal}`;
+    }
+
+    /**
      * Return to main menu from game over or pause
      */
     returnToMainMenu() {
@@ -6004,74 +6511,23 @@ class Game {
             this.input.touchControls.hide();
         }
 
-        // Reset game state
+        this.clearRunState();
         this.state = 'title';
-        this.isPaused = false;
-        this.victoryActive = false;
-        this.victoryWaiting = false;
-        this.victoryWaitStartTime = null;
+        this.bossRushPending = false;
+        this.pendingBossOnly = false;
 
-        // Reset all game systems
         this.currentLevel = 1;
         this.roomNumber = 1;
         this.currentZoneIndex = 0;
         this.currentZone = this.zones[0];
-        this.killCount = 0;
-        this.totalKills = 0;
-        this.currentKillStreak = 0;
-        this.highestKillStreak = 0;
-        this.comboCount = 0;
-        this.comboTimer = 0;
-        this.comboMilestone = 0;
-        this.bossRush = null;
-        this.bossRushPending = false;
-        this.zoneStartTime = Date.now();
-        this.damageTakenInZone = false;
-
-        // Reset player
+        this.cycles.reset();
         this.player.active = true;
         this.player.health = this.player.maxHealth;
-        this.player.velocityX = 0;
-        this.player.velocityY = 0;
 
-        // Reset all systems
-        this.cycles.reset();
-        this.bladeEvolution.reset();
-        this.upgradeSystem.reset();
-        this.dropSystem.reset();
-        this.weaponSystem.reset();
-        this.laserProjectiles = [];
-        this.laserHits = [];
-        this.ghostSystem.reset();
-        this.activeImbue = null;
-        this.tempBuffs = {
-            damageBoost: 1.0,
-            speedBoost: 1.0,
-            xpMultiplier: 1.0,
-            shield: false,
-            shieldHits: 0,
-            invincible: false,
-            invincibleTimer: 0
-        };
-
-        // Clear enemies and drops
-        this.enemies = [];
-        this.boss = null;
-        this.bossSpawned = false;
-        this.drops = [];
-        this.particles = [];
-
-        // Generate fresh room for level 1
-        this.currentRoom = generateRandomRoom(1, 0);
-        this.camera.setBounds(0, 0, this.currentRoom.width, this.currentRoom.height);
-
-        // Reset player position for new room
-        this.player.x = this.currentRoom.spawnPoint.x;
-        this.player.y = this.currentRoom.spawnPoint.y;
-
-        // Spawn fresh enemies and interactables
-        this.spawnEnemies();
-        this.spawnInteractables();
+        // Fresh room as the title backdrop (beginRun builds the real one)
+        this.enterRoom();
+        document.getElementById('upgrade-modal').classList.add('hidden');
+        this.audio.startTitleMusic();
 
         // Show title screen
         this.showTitleScreen();
@@ -6094,98 +6550,16 @@ class Game {
      * Reset the current run
      */
     resetRun() {
-        // Reset game state
-        this.state = 'playing';
+        // Restarting inside Boss Rush means another go at Boss Rush
+        this.bossRushPending = !!this.bossRush;
 
-        // Reset level progression
         this.currentLevel = 1;
         this.roomNumber = 1;
         this.currentZoneIndex = 0;
         this.currentZone = this.zones[0];
-        this.killCount = 0;
-        this.totalKills = 0;
-        this.currentKillStreak = 0;
-        this.highestKillStreak = 0;
-        this.comboCount = 0;
-        this.comboTimer = 0;
-        this.comboMilestone = 0;
-        this.bossRush = null;
-        this.bossRushPending = false;
-        this.zoneStartTime = Date.now();
-        this.damageTakenInZone = false;
 
-        // Reset player
-        this.player.active = true;
-        this.player.health = this.player.maxHealth;
-        this.player.x = this.currentRoom.spawnPoint.x;
-        this.player.y = this.currentRoom.spawnPoint.y;
-        this.player.velocityX = 0;
-        this.player.velocityY = 0;
-
-        // Reset cycles
-        this.cycles.reset();
-
-        // Reset blade evolution
-        this.bladeEvolution.reset();
-        this.updatePlayerBlade();
-
-        // Reset upgrade system
-        this.upgradeSystem.reset();
-
-        // Reset drop system
-        this.dropSystem.reset();
-
-        // Reset weapon system
-        this.weaponSystem.reset();
-        this.laserProjectiles = [];
-        this.laserHits = [];
-
-        // Reset ghost system (keeps death records for future runs)
-        this.ghostSystem.reset();
-
-        // Reset temp buffs
-        this.activeImbue = null;
-        this.tempBuffs = {
-            damageBoost: 1.0,
-            speedBoost: 1.0,
-            xpMultiplier: 1.0,
-            shield: false,
-            shieldHits: 0,
-            invincible: false,
-            magnetRange: 60
-        };
-
-        // Reset permanent buffs
-        this.permanentBuffs = {
-            damage: 1.0
-        };
-
-        // Re-apply character stats
-        this.characterSystem.applyToPlayer(this.player);
-
-        // Re-apply cosmetics
-        this.cosmeticsSystem.applySuitToPlayer(this.player);
-
-        // Re-apply meta progression bonuses
-        this.metaProgression.applyToPlayer(this.player, this);
-
-        // Generate fresh random room (level 1, zone 0)
-        this.currentRoom = generateRandomRoom(1, 0);
-        this.camera.setBounds(0, 0, this.currentRoom.width, this.currentRoom.height);
-
-        // Update player spawn position for new room
-        this.player.x = this.currentRoom.spawnPoint.x;
-        this.player.y = this.currentRoom.spawnPoint.y;
-
-        // Respawn enemies and interactables
-        this.spawnEnemies();
-        this.spawnInteractables();
-
-        // Reset camera
-        this.camera.setTarget(this.player);
-
-        // Show restart message
+        this.beginRun();
+        this.audio.startGameplayMusic();
         this.hud.addMessage('NEW ITERATION STARTED', 'system');
-        this.showControls = true;
     }
 }

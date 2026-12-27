@@ -219,7 +219,7 @@ class MetaProgressionSystem {
         if (bonuses.healthBonus > 0) {
             const extraHealth = Math.floor(player.maxHealth * bonuses.healthBonus);
             player.maxHealth += extraHealth;
-            player.health = player.maxHealth;
+            if (player.characterId !== 'void') player.health = player.maxHealth;
         }
 
         // Apply speed bonus
@@ -230,10 +230,7 @@ class MetaProgressionSystem {
         // Store bonuses for game systems to use
         player.metaBonuses = bonuses;
 
-        // Apply starting cycles
-        if (bonuses.startingCycles > 0 && game.cycles) {
-            game.cycles.gain(bonuses.startingCycles);
-        }
+        // Starting cycles are applied by game.beginRun()
     }
 
     /**

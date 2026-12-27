@@ -180,8 +180,7 @@ class Interactable {
 
         switch (contents.type) {
             case 'cycles':
-                game.cycles.gain(contents.amount);
-                message = `+${contents.amount} CYCLES`;
+                message = `+${game.cycles.gainPickup(contents.amount)} CYCLES`;
                 break;
 
             case 'health':
@@ -190,9 +189,7 @@ class Interactable {
                 break;
 
             case 'blade_xp':
-                if (game.bladeEvolution) {
-                    game.bladeEvolution.addXP(contents.amount);
-                }
+                game.addBladeXP(contents.amount);
                 message = `+${contents.amount} BLADE DATA`;
                 break;
 
@@ -221,12 +218,12 @@ class Interactable {
     useHealthStation(player, game) {
         const healed = Math.min(this.healAmount, player.maxHealth - player.health);
         player.health += healed;
-        return { type: 'success', message: `INTEGRITY RESTORED: +${healed}` };
+        return { type: 'success', message: `INTEGRITY RESTORED: +${Math.round(healed)}` };
     }
 
     absorbCycles(game) {
-        game.cycles.gain(this.cycleAmount);
-        return { type: 'success', message: `+${this.cycleAmount} CYCLES ABSORBED` };
+        const gained = game.cycles.gainPickup(this.cycleAmount);
+        return { type: 'success', message: `+${gained} CYCLES ABSORBED` };
     }
 
     enterPortal(game) {
@@ -244,7 +241,7 @@ class Interactable {
         if (this.type === 'health_potion') {
             const healed = Math.min(this.healAmount, player.maxHealth - player.health);
             player.health += healed;
-            return { type: 'success', message: `+${this.healAmount} HP` };
+            return { type: 'success', message: `+${Math.round(healed)} HP` };
         }
 
         return null;

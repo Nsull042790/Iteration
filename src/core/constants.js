@@ -19,7 +19,7 @@ const GAME_CONFIG = {
     PLAYER: {
         WIDTH: 32,
         HEIGHT: 48,
-        SPEED: 5,
+        SPEED: 5.3,
         JUMP_FORCE: -14,
         COYOTE_TIME: 6, // Frames of grace period after leaving platform
         JUMP_BUFFER: 8, // Frames to buffer jump input
@@ -30,7 +30,7 @@ const GAME_CONFIG = {
     // Cycles (resource system)
     CYCLES: {
         STARTING: 1000,
-        MOVE_COST: 0.1,
+        MOVE_COST: 0.06,
         JUMP_COST: 2,
         ATTACK_COST: 3,
         INTERACT_COST: 5,

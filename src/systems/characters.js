@@ -105,7 +105,7 @@ class CharacterSystem {
                 style: 'slim',
                 special: {
                     name: 'BACKSTAB PROTOCOL',
-                    description: '3x damage from behind. First hit per room is crit.',
+                    description: '3x damage from behind or out of a dash. First hit per room crits.',
                     passive: 'backstab',
                     backstabMultiplier: 3.0,
                     firstHitCrit: true
@@ -208,7 +208,7 @@ class CharacterSystem {
                 style: 'cloaked',
                 special: {
                     name: 'PATTERN RECOGNITION',
-                    description: 'See attack indicators 0.5s early. Slower adaptation.',
+                    description: 'Attack warnings show 0.5s earlier. Enemies scale 20% slower.',
                     passive: 'patternRecognition',
                     indicatorBonus: 0.5,
                     adaptationDelay: 0.20
@@ -272,7 +272,7 @@ class CharacterSystem {
                 id: 'void',
                 name: 'VOID',
                 subtitle: 'The Anomaly',
-                description: 'Start at 1 HP. Consume ghosts to survive.',
+                description: 'Start at 1 HP. Feed on kills and ghosts.',
                 tier: 'tier3',
                 stats: {
                     health: 1,  // Starts at 1, max 200
@@ -289,7 +289,7 @@ class CharacterSystem {
                 style: 'void',
                 special: {
                     name: 'CONSUME',
-                    description: 'No natural HP. Absorb ALL ghosts for +20 HP each.',
+                    description: 'Start at 1 of 200 HP. Absorb ALL ghosts for +20 HP each.',
                     passive: 'consume',
                     ghostAbsorbHP: 20,
                     forcedAbsorption: true
@@ -340,7 +340,7 @@ class CharacterSystem {
                 style: 'radiant',
                 special: {
                     name: 'LEGACY',
-                    description: 'On death: choose +5 HP, +50 cycles, or +5% damage. Stacks 5x.',
+                    description: 'Each death: +5 HP, +50 cycles, +5% damage next run. Stacks 5x, resets on a win.',
                     passive: 'legacy',
                     maxStacks: 5,
                     hpBonus: 5,
@@ -371,7 +371,7 @@ class CharacterSystem {
                 style: 'matrix',
                 special: {
                     name: 'OMNISCIENCE',
-                    description: 'See all HP, patterns, secrets. Adaptation 2x faster.',
+                    description: 'See every enemy\'s HP. Enemies scale 25% faster.',
                     passive: 'omniscience',
                     showEnemyHP: true,
                     showPatterns: true,
@@ -560,6 +560,9 @@ class CharacterSystem {
                 }
                 // Restore stats
                 this.stats = { ...this.stats, ...data.stats };
+                // JSON has no Infinity: "no win yet" comes back as null, and
+                // null <= 1200 is true, which used to unlock NEON for free
+                if (typeof this.stats.fastestWin !== 'number') this.stats.fastestWin = Infinity;
             }
         } catch (e) {
             console.log('Could not load character unlock progress');
@@ -675,10 +678,14 @@ class CharacterSystem {
      * Record room clear for PARADOX unlock
      */
     recordRoomClear(roomId) {
+        if (!this.stats.roomClears) this.stats.roomClears = {};
+        this.stats.roomClears[roomId] = true;
         if (this.stats.roomDeaths[roomId] >= 3) {
             this.stats.paradoxUnlockAchieved = 1;
-            this.saveUnlockProgress();
         }
+        // Clearing a room wipes its death memory
+        delete this.stats.roomDeaths[roomId];
+        this.saveUnlockProgress();
     }
 
     /**
@@ -818,6 +825,7 @@ class CharacterSystem {
         player.maxHealth = Math.floor(100 * char.stats.health / 100);
         player.health = player.maxHealth;
         player.baseDamageMultiplier = char.stats.damage / 100;
+        player.speed = GAME_CONFIG.PLAYER.SPEED; // meta bonuses build on this, so start clean every run
         player.baseSpeedMultiplier = char.stats.speed / 100;
         player.baseAttackSpeedMultiplier = char.stats.attackSpeed / 100;
 

@@ -2653,6 +2653,42 @@ body {
     border-radius: 3px;
 }
 
+.protocol-actions {
+    flex-basis: 100%;
+    display: flex;
+    justify-content: center;
+    gap: 15px;
+    flex-wrap: wrap;
+}
+
+.protocol-btn {
+    font-family: 'Courier New', monospace;
+    font-size: 13px;
+    letter-spacing: 1px;
+    padding: 10px 18px;
+    color: #00f0ff;
+    background: rgba(0, 240, 255, 0.08);
+    border: 1px solid rgba(0, 240, 255, 0.5);
+    cursor: pointer;
+}
+
+.protocol-btn:hover:not(:disabled) {
+    background: rgba(0, 240, 255, 0.2);
+}
+
+.protocol-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.gameover-goal {
+    text-align: center;
+    color: #00ff88;
+    font-size: 13px;
+    letter-spacing: 1px;
+    margin: 0 20px 20px;
+}
+
 .upgrade-hint {
     text-align: center;
     margin-top: 10px;
@@ -3415,6 +3451,22 @@ body {
         0 1px 3px rgba(0, 0, 0, 0.5);
 }
 
+/* Dash and limit break row */
+.ability-row {
+    display: flex;
+    gap: 10px;
+}
+
+.touch-btn-ability {
+    width: 54px;
+    height: 54px;
+    background: radial-gradient(circle at 30% 30%, #ffdd00 0%, #aa7700 100%);
+    border: 2px solid #ffdd00;
+    color: #ffffff;
+    font-size: 10px;
+    box-shadow: 0 3px 6px rgba(0, 0, 0, 0.5);
+}
+
 /* Weapon buttons row */
 .weapon-row {
     display: flex;
@@ -3457,6 +3509,7 @@ body.mobile-device #game-canvas,
 body.mobile-device #webgl-canvas {
     max-height: calc(100vh - 180px);
     max-height: calc(100dvh - 180px);
+    object-fit: contain; /* never stretch the picture */
 }
 
 body.mobile-device .screen {
@@ -3547,6 +3600,12 @@ body.mobile-device .touch-controls {
         font-size: 9px;
     }
 
+    .touch-btn-ability {
+        width: 42px;
+        height: 42px;
+        font-size: 9px;
+    }
+
     .touch-btn-weapon {
         width: 35px;
         height: 35px;
@@ -3555,7 +3614,7 @@ body.mobile-device .touch-controls {
 
     body.mobile-device #game-canvas,
     body.mobile-device #webgl-canvas {
-        max-height: calc(100vh - 140px);
+        max-height: none; /* the controls sit beside and over the edges */
     }
 }
 
@@ -3751,6 +3810,8 @@ body.mobile-device .touch-controls {
 
 .audio-content {
     max-width: 450px;
+    max-height: 95vh;
+    overflow-y: auto;
 }
 
 .audio-settings {
@@ -3841,8 +3902,18 @@ body.mobile-device .touch-controls {
     cursor: pointer;
 }
 
+/* Hidden visually but still reachable with Tab */
 .toggle-input {
-    display: none;
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+}
+
+.toggle-input:focus-visible + .toggle-switch,
+.audio-slider:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 3px;
 }
 
 .toggle-switch {
@@ -4083,4 +4154,26 @@ body.mobile-device .touch-controls {
 @keyframes hintPulse {
     0%, 100% { opacity: 0.4; }
     50% { opacity: 1; }
+}
+
+/* ============================================
+   Comfort: Reduce Flashing
+   ============================================ */
+
+body.reduce-flashing .blink,
+body.reduce-flashing .noise,
+body.reduce-flashing .glitch-text,
+body.reduce-flashing .logo-text,
+body.reduce-flashing .logo-text::before,
+body.reduce-flashing .logo-text::after,
+body.reduce-flashing .btn-glitch,
+body.reduce-flashing .terminal-line.danger,
+body.reduce-flashing .status-ready {
+    animation: none;
+    opacity: 1;
+}
+
+body.reduce-flashing .noise,
+body.reduce-flashing .btn-glitch {
+    display: none;
 }

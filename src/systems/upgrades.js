@@ -186,10 +186,10 @@ class UpgradeSystem {
                 rarity: 'uncommon',
                 icon: '⬡',
                 color: '#00ffaa',
-                positive: ['Reflect 30% damage'],
+                positive: ['Hits you take blast nearby foes for 3x'],
                 negative: ['-10% Speed'],
                 apply: (game) => {
-                    this.modifiers.thornsPercent += 0.30;
+                    this.modifiers.thornsPercent += 3.0;
                     this.modifiers.speedMultiplier *= 0.90;
                 }
             },
@@ -307,7 +307,7 @@ class UpgradeSystem {
      */
     getRandomChoices(count = 3) {
         const available = this.allUpgrades.filter(u =>
-            !this.activeUpgrades.find(a => a.id === u.id)
+            this.getStacks(u.id) < (u.rarity === 'common' ? 3 : 1)
         );
 
         // Weighted by rarity
@@ -342,6 +342,13 @@ class UpgradeSystem {
     applyUpgrade(upgrade, game) {
         this.activeUpgrades.push(upgrade);
         upgrade.apply(game);
+    }
+
+    /**
+     * How many copies of an upgrade the player owns (commons stack to 3)
+     */
+    getStacks(upgradeId) {
+        return this.activeUpgrades.filter(u => u.id === upgradeId).length;
     }
 
     /**

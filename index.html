@@ -18,7 +18,8 @@
     <meta name="twitter:title" content="ITERATION — Die. Learn. Evolve.">
     <meta name="twitter:description" content="A neon roguelike where the simulation learns from every death. Play free in your browser.">
     <meta name="twitter:image" content="https://nsull042790.github.io/Iteration/marketing/og.png">
-    <link rel="stylesheet" href="styles.css?v=20260702a">
+    <link rel="stylesheet" href="styles.css?v=20261227b">
+    <link rel="stylesheet" href="src/arcade/arcade.css?v=20261227a">
 </head>
 <body>
     <div id="game-container">
@@ -46,12 +47,20 @@
             </div>
             <div class="splash-content">
                 <div class="splash-glitch" data-text="ITERATION">ITERATION</div>
-                <div class="splash-subtitle">SIMULATION v4.4.0</div>
+                <div class="splash-subtitle">SIMULATION v4.5.0</div>
                 <button id="splash-enter-btn" class="splash-btn">
                     <span class="splash-btn-text">[ ENTER THE AXIOM ]</span>
                 </button>
                 <div class="splash-hint">Click to initialize audio systems</div>
             </div>
+        </div>
+
+        <!-- Arcade Menu: choose a game. src/arcade/arcade.js -->
+        <div id="arcade-screen" class="screen hidden">
+            <p class="arcade-brand">AXIOM ARCADE</p>
+            <h1 class="arcade-heading">Choose your simulation</h1>
+            <div id="arcade-cabinets" class="arcade-cabinets"></div>
+            <p class="arcade-hint">Left and right to choose, Enter to play</p>
         </div>
 
         <!-- Title Screen -->
@@ -95,7 +104,7 @@
                             <div class="logo-glitch-wrapper">
                                 <div class="logo-text" data-text="ITERATION">ITERATION</div>
                             </div>
-                            <div class="logo-version">v4.4.0</div>
+                            <div class="logo-version">v4.5.0</div>
                             <div class="logo-subtitle glitch-text">// BREAK THE LOOP</div>
                         </div>
                         <div class="logo-decoration">
@@ -120,7 +129,7 @@
                         <div class="footer-item">DEATHS: <span id="title-deaths" class="cyan">0</span></div>
                         <div class="footer-item">GHOSTS: <span id="title-ghosts" class="cyan">0</span></div>
                         <div class="footer-item">STATUS: <span class="status-ready">▶ READY</span></div>
-                        <div class="footer-item version">v4.4.0</div>
+                        <div class="footer-item version">v4.5.0</div>
                     </div>
                 </div>
             </div>
@@ -190,8 +199,8 @@
                             <span class="btn-text">LOADOUT</span>
                         </button>
                         <button id="audio-btn" class="dropdown-item">
-                            <span class="btn-icon">🔊</span>
-                            <span class="btn-text">AUDIO</span>
+                            <span class="btn-icon">⚙</span>
+                            <span class="btn-text">SETTINGS</span>
                         </button>
                     </div>
                 </div>
@@ -231,6 +240,8 @@
             <div class="title-hint">
                 <span class="key-hint">SPACE</span> or <span class="key-hint">ENTER</span> to breach containment
             </div>
+
+            <button id="arcade-btn" class="arcade-return" title="Choose another game">◀ ARCADE</button>
 
             <!-- Mute Button -->
             <button id="mute-btn" class="mute-button" title="Toggle Sound">
@@ -333,6 +344,8 @@
                         <span class="stat-value" id="gameover-blade">BASIC</span>
                     </div>
                 </div>
+
+                <div class="gameover-goal" id="gameover-goal"></div>
 
                 <div class="modal-footer gameover-footer">
                     <button id="restart-button" class="start-btn restart-btn">
@@ -468,8 +481,9 @@
                         <div class="tech-item"><span class="key">HOLD ATK</span> <span class="tech-desc"><strong>CHARGED STRIKE</strong> — hold attack to wind up 3 charge levels, release to unleash</span></div>
                         <div class="tech-item"><span class="key">↓</span> <span class="tech-desc"><strong>LIMIT BREAK</strong> — when the yellow meter is full, huge damage boost for 2s</span></div>
                         <div class="tech-item"><span class="key">WALL+SPACE</span> <span class="tech-desc"><strong>WALL JUMP</strong> — hold toward a wall while falling to slide, jump to kick off</span></div>
+                        <div class="tech-item"><span class="key">S</span> <span class="tech-desc"><strong>DROP DOWN</strong> — fall through a thin platform; jump up through them too</span></div>
                         <div class="tech-item"><span class="key">1·2·3</span> <span class="tech-desc"><strong>WEAPONS</strong> — swap STRIKER / RAZOR / CRUSHER mid-fight</span></div>
-                        <div class="tech-item"><span class="key">E / ←</span> <span class="tech-desc"><strong>INTERACT</strong> — open chests, terminals, health stations, the exit portal</span></div>
+                        <div class="tech-item"><span class="key">E / ←</span> <span class="tech-desc"><strong>INTERACT</strong> — open chests, terminals, health stations</span></div>
                         <div class="tech-item"><span class="key">ESC / P</span> <span class="tech-desc"><strong>PAUSE</strong> · <span class="key-mini">H</span> help · <span class="key-mini">M</span> menu (while paused)</span></div>
                         <div class="tech-item"><span class="key">V</span> <span class="tech-desc"><strong>RENDER MODE</strong> — temporary classic-2D fallback; 3D returns on reload</span></div>
                     </div>
@@ -540,14 +554,16 @@
                                 <span class="cyan">LIMIT BREAK</span> — fill the yellow special meter, then unleash it for a
                                 massive damage spike that scales with your level.<br>
                                 <span class="cyan">WALL JUMP</span> — hold toward a wall while falling to slide, then
-                                <span class="key-inline">SPACE</span> to kick off it.
+                                <span class="key-inline">SPACE</span> to kick off it.<br>
+                                <span class="cyan">DROP DOWN</span> — press <span class="key-inline">S</span> to fall through
+                                a thin platform. You can also jump up through them.
                             </div>
                         </div>
                         <div class="faq-section">
                             <div class="faq-title">🌀 CORRUPTION</div>
                             <div class="faq-text">
                                 The simulation is <span class="magenta">corrupted</span>, and it adapts to you. The deeper you go,
-                                the more it bends the rules — hazardous floors, glitch storms, tougher adaptive enemies, and the
+                                the more it bends the rules — <span class="magenta">electrified red floor strips</span> to jump over, glitch storms, tougher adaptive enemies, and the
                                 <span class="cyan">CORRUPTED CORE</span> itself in the final zone. Corruption is the rising
                                 difficulty and visual decay of the world fighting back as you approach the Core.
                             </div>
@@ -567,6 +583,17 @@
                                 Each tier raises damage (up to 2.5x) and unlocks a new ability —
                                 <span class="cyan">energy waves, explosions, chain lightning, lifesteal</span> — but it
                                 resets when the run ends. Combo kills feed blade XP faster.
+                            </div>
+                        </div>
+                        <div class="faq-section">
+                            <div class="faq-title">🧬 PROTOCOLS</div>
+                            <div class="faq-text">
+                                After each level, choose <span class="cyan">one of three protocols</span> with
+                                <span class="key-inline">1</span>/<span class="key-inline">2</span>/<span class="key-inline">3</span>.
+                                They last for the whole run, and common ones <strong>stack up to three times</strong>, so picking
+                                a theme pays off. <span class="key-inline">R</span> rerolls the choices for cycles, and
+                                <span class="key-inline">X</span> skips them to repair 40% of your Integrity.
+                                Pause to see your current build.
                             </div>
                         </div>
                         <div class="faq-section">
@@ -594,6 +621,7 @@
                                 <span class="key-inline">A</span>/<span class="key-inline">D</span> Move left / right ·
                                 <span class="key-inline">SPACE</span> or <span class="key-inline">W</span> Jump
                                 <span class="dim">(tap for a short hop, hold for full height)</span> ·
+                                <span class="key-inline">S</span> Drop through a thin platform ·
                                 <span class="key-inline">SHIFT</span> Dash <span class="dim">(i-frames, ~0.75s cooldown)</span><br><br>
                                 <span class="cyan">COMBAT (right hand / mouse)</span><br>
                                 <span class="key-inline">→</span>/<span class="key-inline">↑</span> or <span class="key-inline">CLICK</span> Attack —
@@ -601,7 +629,7 @@
                                 <span class="key-inline">↓</span> Limit Break <span class="dim">(needs a full yellow meter)</span> ·
                                 <span class="key-inline">1</span>/<span class="key-inline">2</span>/<span class="key-inline">3</span> Swap weapon (STRIKER / RAZOR / CRUSHER)<br><br>
                                 <span class="cyan">WORLD &amp; SYSTEM</span><br>
-                                <span class="key-inline">E</span> or <span class="key-inline">←</span> Interact (chests, terminals, portal) ·
+                                <span class="key-inline">E</span> or <span class="key-inline">←</span> Interact (chests, terminals) ·
                                 <span class="key-inline">ESC</span>/<span class="key-inline">P</span> Pause ·
                                 <span class="key-inline">H</span> Help ·
                                 <span class="key-inline">M</span> Main menu (while paused) ·
@@ -1076,8 +1104,8 @@
         <div id="audio-modal" class="screen hidden">
             <div class="modal-content audio-content">
                 <div class="modal-header">
-                    <div class="modal-title">AUDIO SETTINGS</div>
-                    <div class="modal-subtitle">// CALIBRATE SOUND SYSTEMS</div>
+                    <div class="modal-title">SETTINGS</div>
+                    <div class="modal-subtitle">// SOUND AND COMFORT</div>
                 </div>
 
                 <div class="audio-settings">
@@ -1118,6 +1146,24 @@
                             <span class="toggle-text">MUTE ALL AUDIO</span>
                         </label>
                     </div>
+
+                    <div class="audio-setting">
+                        <div class="setting-label">
+                            <span class="setting-icon">SCREEN SHAKE</span>
+                        </div>
+                        <div class="slider-container">
+                            <input type="range" id="shake-strength" class="audio-slider" min="0" max="100" step="5" value="100" aria-label="Screen shake strength">
+                            <span class="slider-value" id="shake-strength-value">100%</span>
+                        </div>
+                    </div>
+
+                    <div class="audio-toggle">
+                        <label class="toggle-label">
+                            <input type="checkbox" id="reduce-flashing" class="toggle-input">
+                            <span class="toggle-switch"></span>
+                            <span class="toggle-text">REDUCE FLASHING</span>
+                        </label>
+                    </div>
                 </div>
 
                 <div class="modal-footer">
@@ -1145,28 +1191,31 @@
     </div>
 
     <!-- Core Systems -->
-    <script src="src/utils/helpers.js?v=20260107a"></script>
-    <script src="src/core/constants.js?v=20260107a"></script>
-    <script src="src/core/touch-controls.js?v=20260107a"></script>
-    <script src="src/core/input.js?v=20260107a"></script>
-    <script src="src/core/physics.js?v=20260612a"></script>
-    <script src="src/core/camera.js?v=20260107a"></script>
-    <script src="src/entities/entity.js?v=20260107a"></script>
-    <script src="src/entities/player.js?v=20260702a"></script>
-    <script src="src/entities/enemy.js?v=20260702a"></script>
-    <script src="src/entities/boss.js?v=20260612b"></script>
-    <script src="src/entities/interactable.js?v=20260107a"></script>
-    <script src="src/levels/platform.js?v=20260107a"></script>
-    <script src="src/levels/room.js?v=20260107a"></script>
-    <script src="src/systems/cycles.js?v=20260107a"></script>
-    <script src="src/systems/blade-evolution.js?v=20260107a"></script>
-    <script src="src/systems/upgrades.js?v=20260107a"></script>
-    <script src="src/systems/drops.js?v=20260107a"></script>
-    <script src="src/systems/characters.js?v=20260107a"></script>
-    <script src="src/systems/weapons.js?v=20260107a"></script>
-    <script src="src/systems/cosmetics.js?v=20260107a"></script>
-    <script src="src/systems/meta-progression.js?v=20260107a"></script>
-    <script src="src/systems/stats.js?v=20260108a"></script>
+    <script src="src/arcade/arcade.js?v=20261227a"></script>
+    <script src="src/utils/helpers.js?v=20261227b"></script>
+    <script src="src/core/constants.js?v=20261227b"></script>
+    <script src="src/systems/comfort.js?v=20261227b"></script>
+    <script src="src/core/touch-controls.js?v=20261227b"></script>
+    <script src="src/core/input.js?v=20261227b"></script>
+    <script src="src/core/physics.js?v=20261227b"></script>
+    <script src="src/core/camera.js?v=20261227b"></script>
+    <script src="src/entities/entity.js?v=20261227b"></script>
+    <script src="src/entities/player.js?v=20261227b"></script>
+    <script src="src/entities/enemy.js?v=20261227b"></script>
+    <script src="src/entities/boss.js?v=20261227b"></script>
+    <script src="src/entities/interactable.js?v=20261227b"></script>
+    <script src="src/levels/platform.js?v=20261227b"></script>
+    <script src="src/levels/room.js?v=20261227b"></script>
+    <script src="src/systems/cycles.js?v=20261227b"></script>
+    <script src="src/systems/blade-evolution.js?v=20261227b"></script>
+    <script src="src/systems/upgrades.js?v=20261227b"></script>
+    <script src="src/systems/drops.js?v=20261227b"></script>
+    <script src="src/systems/characters.js?v=20261227b"></script>
+    <script src="src/systems/passives.js?v=20261227b"></script>
+    <script src="src/systems/weapons.js?v=20261227b"></script>
+    <script src="src/systems/cosmetics.js?v=20261227b"></script>
+    <script src="src/systems/meta-progression.js?v=20261227b"></script>
+    <script src="src/systems/stats.js?v=20261227b"></script>
     <!-- Global leaderboard config. Leave url/anonKey empty for local-only
          scores. Fill in to enable a shared online board (see leaderboard-remote.js). -->
     <script>
@@ -1176,15 +1225,15 @@
             table: "scores"
         };
     </script>
-    <script src="src/systems/leaderboard-remote.js?v=20260612b"></script>
-    <script src="src/systems/leaderboard.js?v=20260702a"></script>
-    <script src="src/systems/achievements.js?v=20260702a"></script>
-    <script src="src/systems/audio.js?v=20260107a"></script>
-    <script src="src/systems/voice.js?v=20260109a"></script>
-    <script src="src/systems/ghosts.js?v=20260108a"></script>
-    <script src="src/systems/cutscene.js?v=20260108a"></script>
-    <script src="src/ui/hud.js?v=20260702a"></script>
-    <script src="src/core/renderer.js?v=20260611a"></script>
+    <script src="src/systems/leaderboard-remote.js?v=20261227b"></script>
+    <script src="src/systems/leaderboard.js?v=20261227b"></script>
+    <script src="src/systems/achievements.js?v=20261227b"></script>
+    <script src="src/systems/audio.js?v=20261227b"></script>
+    <script src="src/systems/voice.js?v=20261227b"></script>
+    <script src="src/systems/ghosts.js?v=20261227b"></script>
+    <script src="src/systems/cutscene.js?v=20261227b"></script>
+    <script src="src/ui/hud.js?v=20261227b"></script>
+    <script src="src/core/renderer.js?v=20261227b"></script>
     <!-- Three.js (vendored r147) + post-processing for the 3D renderer -->
     <script src="vendor/three/three.min.js"></script>
     <script src="vendor/three/CopyShader.js"></script>
@@ -1194,8 +1243,8 @@
     <script src="vendor/three/RenderPass.js"></script>
     <script src="vendor/three/ShaderPass.js"></script>
     <script src="vendor/three/UnrealBloomPass.js"></script>
-    <script src="src/core/renderer3d.js?v=20260702a"></script>
-    <script src="src/core/game.js?v=20260702a"></script>
-    <script src="main.js?v=20260611a"></script>
+    <script src="src/core/renderer3d.js?v=20261227b"></script>
+    <script src="src/core/game.js?v=20261227b"></script>
+    <script src="main.js?v=20261227b"></script>
 </body>
 </html>

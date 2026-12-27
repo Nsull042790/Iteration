@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>GHOST PROTOCOL</title>
+    <meta name="description" content="Twenty seconds. Then you become your own backup. A top-down arena shooter from the world of ITERATION.">
+    <link rel="stylesheet" href="style.css?v=20261227a">
+</head>
+<body>
+    <canvas id="arena"></canvas>
+
+    <div id="hud" class="hidden">
+        <div id="hint" role="status"></div>
+        <div id="rotate">Turn your phone sideways to play</div>
+        <button id="pause-btn" class="round" title="Pause (Esc)" aria-label="Pause">II</button>
+    </div>
+
+    <div id="touch" class="hidden">
+        <div id="stick-move" class="stick"><i></i></div>
+        <div id="stick-aim" class="stick"><i></i></div>
+        <button id="touch-dash">DASH</button>
+        <button id="touch-rewind">REWIND</button>
+    </div>
+
+    <main id="menu" class="panel">
+        <p class="eyebrow">AXIOM ARCADE</p>
+        <h1>GHOST PROTOCOL</h1>
+        <p class="lead">You get 20 seconds. Then the loop restarts and your past self fights beside you.</p>
+        <button id="play-btn" class="primary">START</button>
+        <div id="sectors" aria-label="Choose a sector"></div>
+        <details>
+            <summary>How to play</summary>
+            <table>
+                <tr><th></th><th>Keyboard and mouse</th><th>Controller</th></tr>
+                <tr><td>Move</td><td>WASD</td><td>Left stick</td></tr>
+                <tr><td>Aim and fire</td><td>Mouse and click, or arrow keys</td><td>Right stick</td></tr>
+                <tr><td>Dash (cannot be hurt)</td><td>Space or Shift</td><td>A or RB</td></tr>
+                <tr><td>Rewind (end the loop early)</td><td>R</td><td>Y</td></tr>
+                <tr><td>Pause</td><td>Esc or P</td><td>Start</td></tr>
+            </table>
+            <p>How a loop ends decides which ghost you leave behind:</p>
+            <ul id="ghost-guide"></ul>
+        </details>
+        <div class="row">
+            <button id="mute-btn">SOUND: ON</button>
+            <a class="button" href="../index.html?from=ghost-protocol">BACK TO ARCADE</a>
+        </div>
+    </main>
+
+    <section id="dialog" class="panel hidden" role="dialog" aria-labelledby="dialog-title">
+        <p class="eyebrow" id="dialog-eyebrow"></p>
+        <h2 id="dialog-title"></h2>
+        <p class="lead" id="dialog-text"></p>
+        <div class="row" id="dialog-actions"></div>
+    </section>
+
+    <script src="../src/utils/helpers.js?v=20261227b"></script>
+    <script src="../src/systems/comfort.js?v=20261227b"></script>
+    <script src="src/sectors.js?v=20261227a"></script>
+    <script src="src/sim.js?v=20261227a"></script>
+    <script src="src/input.js?v=20261227a"></script>
+    <script src="src/sound.js?v=20261227a"></script>
+    <script src="src/view.js?v=20261227a"></script>
+    <script src="src/main.js?v=20261227a"></script>
+</body>
+</html>

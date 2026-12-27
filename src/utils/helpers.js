@@ -90,6 +90,20 @@ const Utils = {
         let s = String(num);
         while (s.length < size) s = '0' + s;
         return s;
+    },
+
+    /**
+     * Shared attack warning (2D mode): a red ring closing in on the attacker
+     */
+    drawTelegraph(ctx, x, y, radius, progress) {
+        ctx.save();
+        ctx.globalAlpha = 0.35 + progress * 0.65;
+        ctx.strokeStyle = '#ff2244';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(x, y, radius * (2.4 - progress * 1.4), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
     }
 };
 

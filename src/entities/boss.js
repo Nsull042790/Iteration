@@ -15,11 +15,13 @@ class Boss extends Entity {
         const levelMultiplier = 1 + (level - 1) * 0.2 + Math.max(0, level - 2) * 0.1;
 
         // Stats - more forgiving for early levels
-        this.health = Math.floor(200 * levelMultiplier);
+        // Health has its own curve: it must keep up with the player's full build
+        const depth = level - 1;
+        this.health = Math.floor(350 * (1 + depth * 0.18 + depth * depth * 0.045));
         this.maxHealth = this.health;
-        this.damage = Math.floor(8 + level * 2);
+        this.damage = Math.floor(7 + level * 2.4);
         this.speed = 2 + level * 0.3;
-        this.cycleReward = Math.floor(200 * levelMultiplier);
+        this.cycleReward = 150 + level * 25;
 
         // Phase system (WoW-style)
         this.phase = 1; // 1, 2, or 3
@@ -55,9 +57,13 @@ class Boss extends Entity {
 
         // Danger zones (telegraphed attacks)
         this.dangerZones = [];
+        this.eruptions = [];      // Zones that went off this frame
+        this.telegraph = 0;       // 0-1 progress of the current attack warning
+        this.attackDir = 1;       // Direction locked in when a dash commits
+        this.lastSwingId = 0;     // Last player swing that connected
 
         // Adds/minions
-        this.adds = [];
+        this.pendingAdds = [];    // Spawn points, turned into enemies by Game
         this.addSpawnCooldown = 0;
 
         // Combat
@@ -196,6 +202,7 @@ class Boss extends Entity {
      */
     update(deltaTime, player) {
         if (!this.active) return;
+        this.eruptions = [];
 
         // Entry animation
         if (this.isEntering) {
@@ -258,9 +265,6 @@ class Boss extends Entity {
         // Update projectiles
         this.updateProjectiles(player);
 
-        // Update adds
-        this.updateAdds(player);
-
         // Update particles
         this.updateParticles();
 
@@ -294,6 +298,7 @@ class Boss extends Entity {
 
         // Clear danger zones on phase change
         this.dangerZones = [];
+        this.telegraph = 0;
 
         // Phase-specific setup
         switch (newPhase) {
@@ -450,6 +455,12 @@ class Boss extends Entity {
     startAttack(attackType, player) {
         this.currentAttack = attackType;
         this.attackTimer = 0;
+        this.attackZone = null;
+        const passives = window.game && window.game.passives;
+        this.foresight = this.foresightLeft = passives ? passives.getTelegraphBonusFrames() : 0;
+        if (window.game && window.game.audio) {
+            window.game.audio.playTelegraph(true);
+        }
         this.comboCount++;
 
         // Set GCD based on attack
@@ -470,7 +481,21 @@ class Boss extends Entity {
      * Execute the current attack
      */
     executeCurrentAttack(player, dx, dy, distToPlayer) {
+        // SAGE reads the attack before it begins
+        if (this.foresightLeft > 0) {
+            this.foresightLeft--;
+            this.telegraph = (this.foresight - this.foresightLeft) /
+                (this.foresight + this.getWindup(this.currentAttack));
+            this.aggressiveMovement(player, dx, dy, distToPlayer);
+            return;
+        }
         this.attackTimer++;
+
+        // One shared warning for every attack: it fills up until the first
+        // moment the attack can hurt, then switches off
+        const windup = this.getWindup(this.currentAttack);
+        this.telegraph = this.attackTimer < windup
+            ? (this.foresight + this.attackTimer) / (this.foresight + windup) : 0;
 
         switch (this.currentAttack) {
             case 'dash':
@@ -498,25 +523,46 @@ class Boss extends Entity {
     }
 
     /**
+     * Frames of warning before each attack can hurt the player
+     */
+    getWindup(attackType) {
+        switch (attackType) {
+            case 'dash': return 20;
+            case 'slam': return 30;
+            case 'projectile': return this.phase === 1 ? 20 : 18;
+            case 'teleport_strike': return 32;
+            case 'barrage': return 18;
+            case 'ground_aoe': return 100;
+            case 'summon_adds': return 30;
+            default: return 20;
+        }
+    }
+
+    /**
      * Dash attack - fast charge toward player
      */
     executeDash(player, dx, dy) {
-        if (this.attackTimer < 15) {
-            // Telegraph - shake and slow down
+        const windup = this.getWindup('dash');
+        const dashFrames = 25;
+
+        if (this.attackTimer < windup) {
+            // Telegraph - plant, shake and mark the full path of the dash
             this.shakeAmount = 3;
             this.velocityX *= 0.8;
-            // Create danger zone in front
             if (this.attackTimer === 1) {
+                this.attackDir = this.facingRight ? 1 : -1;
+                const reach = this.dashSpeed * 0.85 * dashFrames;
                 this.createDangerZone(
-                    this.x + (this.facingRight ? this.width : -200),
-                    this.y,
-                    200, this.height,
-                    45, 'line'  // Extended warning time (was 15)
+                    this.attackDir > 0 ? this.x : this.x - reach,
+                    this.y, reach + this.width, this.height,
+                    windup + dashFrames, 'line'
                 );
             }
-        } else if (this.attackTimer < 40) {
-            // DASH!
-            this.velocityX = (this.facingRight ? 1 : -1) * this.dashSpeed;
+            this.facingRight = this.attackDir > 0;
+        } else if (this.attackTimer < windup + dashFrames) {
+            // DASH! Direction stays locked, so jumping over it works
+            this.facingRight = this.attackDir > 0;
+            this.velocityX = this.attackDir * this.dashSpeed;
             this.spawnDashParticles();
         } else {
             this.endAttack();
@@ -524,41 +570,73 @@ class Boss extends Entity {
     }
 
     /**
-     * Slam attack - jump and slam down
+     * Slam attack - leap over the player, hang, then drop on the marked spot
      */
     executeSlam(player, dx, dy) {
+        const dropFrame = this.getWindup('slam');
+        const lockFrame = dropFrame - 12;
+
         if (this.attackTimer === 1) {
             // Jump toward player
             this.velocityY = -16;
             this.velocityX = Math.sign(dx) * 6;
-        } else if (this.attackTimer < 30) {
-            // Track player in air
-            this.velocityX += Math.sign(dx) * 0.2;
-            this.velocityX = Utils.clamp(this.velocityX, -8, 8);
-
-            // Create landing zone telegraph
-            if (this.attackTimer === 10 && !this.isGrounded) {
-                const landX = this.x + this.velocityX * 20;
-                this.createDangerZone(landX - 50, this.y + this.height, 180, 40, 60, 'circle');  // Extended warning (was 25)
+        } else if (this.attackTimer < dropFrame) {
+            if (this.attackTimer < lockFrame) {
+                // Track player in air
+                this.velocityX = Utils.clamp(dx * 0.22, -17, 17);
+            } else {
+                // Landing spot is locked: brake to a stop above it
+                this.velocityX *= 0.6;
             }
-        } else if (this.attackTimer === 30 && !this.isGrounded) {
-            // Slam down
-            this.velocityY = 20;
-        } else if (this.attackTimer > 30 && this.isGrounded) {
+
+            // The marker sits on the ground, exactly as wide as the boss
+            if (this.attackTimer === 8) {
+                this.attackZone = this.createDangerZone(this.x, 0, this.width, 24, 90, 'slam');
+            }
+            if (this.attackZone) this.trackLanding(this.attackZone);
+        } else if (this.isGrounded) {
             // Impact
             this.shakeAmount = 12;
             this.spawnSlamParticles();
+            if (window.game) {
+                window.game.camera.addImpact(0.55, 0, 1, 10);
+                window.game.audio.playBossSlam();
+            }
             this.endAttack();
-        } else if (this.attackTimer > 60) {
+        } else if (this.attackTimer > 75) {
             this.endAttack();
+        } else {
+            // Slam down
+            this.velocityX = 0;
+            this.velocityY = 20;
+            if (this.attackZone) this.trackLanding(this.attackZone);
         }
     }
 
     /**
-     * Projectile attack - fire homing projectiles
+     * Move a slam marker onto the first surface below the boss
+     */
+    trackLanding(zone) {
+        const feet = this.y + this.height;
+        const room = window.game && window.game.currentRoom;
+        let ground = GAME_CONFIG.ROOM.HEIGHT - 32;
+        if (room) {
+            for (const p of room.getActivePlatforms()) {
+                if (p.y >= feet - 4 && p.y < ground &&
+                    p.x < this.x + this.width && p.x + p.width > this.x) {
+                    ground = p.y;
+                }
+            }
+        }
+        zone.x = this.x;
+        zone.y = ground - zone.height;
+    }
+
+    /**
+     * Projectile attack - fire aimed projectiles
      */
     executeProjectile(player) {
-        const fireFrames = this.phase === 1 ? [20] : this.phase === 2 ? [15, 30] : [10, 20, 30];
+        const fireFrames = this.phase === 1 ? [20] : this.phase === 2 ? [18, 33] : [18, 28, 38];
 
         if (fireFrames.includes(this.attackTimer)) {
             this.fireProjectile(player);
@@ -570,22 +648,50 @@ class Boss extends Entity {
     }
 
     /**
-     * Teleport strike - appear behind player and attack
+     * Teleport strike - mark a spot beside the player, appear there, then lunge
      */
     executeTeleportStrike(player, dx, dy) {
-        if (this.attackTimer < 20) {
-            // Telegraph - fade out
+        const lockFrame = 14;
+        const arriveFrame = 20;
+        const strikeFrame = this.getWindup('teleport_strike');
+
+        if (this.attackTimer < arriveFrame) {
+            // Telegraph - fade out while the arrival marker tracks the player
             this.shakeAmount = 2;
-        } else if (this.attackTimer === 20) {
-            // Teleport behind player
-            const behindX = player.x + (this.facingRight ? -100 : 100);
-            this.x = Utils.clamp(behindX, 50, 1800);
-            this.y = player.y;
-            this.facingRight = !this.facingRight;
+            this.velocityX *= 0.8;
+            if (this.attackTimer === 1) {
+                this.attackDir = this.facingRight ? 1 : -1;
+                this.attackZone = this.createDangerZone(0, 0, this.width, this.height, strikeFrame, 'rect');
+            }
+            if (this.attackTimer <= lockFrame && this.attackZone) {
+                const room = window.game && window.game.currentRoom;
+                const maxX = (room ? room.width : 1800) - this.width;
+                const center = player.x + player.width / 2 - this.width / 2;
+                let x = center - this.attackDir * 140;
+                // Too close to a wall: use the other side instead of overlapping
+                if (x < 0 || x > maxX) x = center + this.attackDir * 140;
+                this.attackZone.x = Utils.clamp(x, 0, maxX);
+                // Line the boss up with the player's feet, never inside the floor
+                this.attackZone.y = player.y + player.height - this.height;
+            }
+        } else if (this.attackTimer === arriveFrame) {
+            if (this.attackZone) {
+                this.x = this.attackZone.x;
+                this.y = this.attackZone.y;
+            }
+            this.velocityX = 0;
+            this.velocityY = 0;
+            this.attackDir = (player.x + player.width / 2) >= (this.x + this.width / 2) ? 1 : -1;
+            this.facingRight = this.attackDir > 0;
             this.spawnPhaseBurst();
-        } else if (this.attackTimer < 35) {
+        } else if (this.attackTimer < strikeFrame) {
+            // Beat of stillness so the arrival can be read before the lunge
+            this.velocityX = 0;
+            this.facingRight = this.attackDir > 0;
+        } else if (this.attackTimer < strikeFrame + 15) {
             // Strike!
-            this.velocityX = (this.facingRight ? 1 : -1) * this.dashSpeed * 0.8;
+            this.facingRight = this.attackDir > 0;
+            this.velocityX = this.attackDir * this.dashSpeed * 0.8;
             this.spawnDashParticles();
         } else {
             this.endAttack();
@@ -596,28 +702,39 @@ class Boss extends Entity {
      * Barrage - fire multiple projectiles in spread
      */
     executeBarrage(player) {
-        if (this.attackTimer % 8 === 0 && this.attackTimer < 50) {
+        const start = this.getWindup('barrage');
+        const t = this.attackTimer - start;
+
+        // Six volleys, eight frames apart
+        if (t >= 0 && t % 8 === 0 && t < 48) {
             const spread = this.phase === 2 ? 3 : 5;
             this.fireSpreadProjectiles(player, spread);
         }
 
-        if (this.attackTimer > 60) {
+        if (t > 52) {
             this.endAttack();
         }
     }
 
     /**
-     * Ground AOE - create danger zones at staggered heights
+     * Ground AOE - danger zones at staggered heights that erupt when they expire
      */
     executeGroundAOE(player) {
         if (this.attackTimer === 10) {
             // Create multiple danger zones at staggered heights (high/low)
             const count = 3 + this.phase;
-            const heights = [500, 350, 200, 500, 350];  // Alternate ground, mid, high
+            const heights = [580, 430, 280, 580, 430];  // Alternate ground, mid, high
+            const room = window.game && window.game.currentRoom;
+            const maxX = (room ? room.width : 1800) - 220;
             for (let i = 0; i < count; i++) {
-                const zoneX = Utils.random(100, 1700);
-                const zoneY = heights[i % heights.length];  // Cycle through heights
-                this.createDangerZone(zoneX, zoneY, 120, 100, 90, 'circle');
+                // The first one always marks the player, so standing still is never safe
+                const zoneX = i === 0
+                    ? Utils.clamp(player.x + player.width / 2 - 60, 0, maxX)
+                    : Utils.random(100, maxX);
+                const zoneY = i === 0
+                    ? Utils.clamp(player.y - 40, 100, 588)
+                    : heights[i % heights.length];
+                this.createDangerZone(zoneX, zoneY, 120, 100, 90, 'erupt');
             }
         }
 
@@ -627,21 +744,13 @@ class Boss extends Entity {
     }
 
     /**
-     * Summon adds - spawn helper enemies
+     * Summon adds - Game turns these spawn points into weak drones
      */
     executeSummonAdds(player) {
-        if (this.attackTimer === 30 && this.adds.length < 3) {
-            const addCount = Math.min(2, 3 - this.adds.length);
-            for (let i = 0; i < addCount; i++) {
-                const spawnX = this.x + (Math.random() > 0.5 ? 150 : -150);
-                this.adds.push({
-                    x: spawnX,
-                    y: this.y,
-                    health: 30,
-                    active: true
-                });
+        if (this.attackTimer === 30) {
+            for (const side of [-1, 1]) {
+                this.pendingAdds.push({ x: this.x + this.width / 2 + side * 150, y: this.y });
             }
-            this.phaseAnnouncement = 'ADDS SPAWNED!';
         }
 
         if (this.attackTimer > 60) {
@@ -655,6 +764,11 @@ class Boss extends Entity {
     endAttack() {
         this.currentAttack = null;
         this.attackTimer = 0;
+        this.telegraph = 0;
+        if (this.attackZone) {
+            this.attackZone.active = false;
+            this.attackZone = null;
+        }
 
         // Chain into combo if not at max
         if (this.comboCount < this.maxCombo && Math.random() < 0.4 * this.phase) {
@@ -683,13 +797,15 @@ class Boss extends Entity {
      * Create a danger zone (telegraph)
      */
     createDangerZone(x, y, width, height, duration, type = 'rect') {
-        this.dangerZones.push({
+        const zone = {
             x, y, width, height,
             duration,
             maxDuration: duration,
             type,
             active: true
-        });
+        };
+        this.dangerZones.push(zone);
+        return zone;
     }
 
     /**
@@ -700,27 +816,12 @@ class Boss extends Entity {
             const zone = this.dangerZones[i];
             zone.duration--;
 
-            if (zone.duration <= 0) {
+            if (zone.duration <= 0 && zone.type === 'erupt') {
+                // Game checks this for one frame to deal the damage
+                this.eruptions.push(zone);
+            }
+            if (zone.duration <= 0 || !zone.active) {
                 this.dangerZones.splice(i, 1);
-            }
-        }
-    }
-
-    /**
-     * Update adds
-     */
-    updateAdds(player) {
-        for (let i = this.adds.length - 1; i >= 0; i--) {
-            const add = this.adds[i];
-            if (!add.active) {
-                this.adds.splice(i, 1);
-                continue;
-            }
-
-            // Simple chase AI for adds
-            if (player && player.active) {
-                const dx = player.x - add.x;
-                add.x += Math.sign(dx) * 2;
             }
         }
     }
@@ -742,6 +843,7 @@ class Boss extends Entity {
             size: 10 + this.phase * 2,
             life: 180,
             damage: this.damage,
+            active: true,
             type: 'normal'
         });
     }
@@ -767,6 +869,7 @@ class Boss extends Entity {
                 size: 8,
                 life: 150,
                 damage: this.damage * 0.7,
+                active: true,
                 type: 'spread'
             });
         }
@@ -781,9 +884,8 @@ class Boss extends Entity {
             p.x += p.vx;
             p.y += p.vy;
             p.life--;
-            p.active = true;
 
-            if (p.life <= 0) {
+            if (p.life <= 0 || !p.active) {
                 this.projectiles.splice(i, 1);
             }
         }
@@ -809,11 +911,11 @@ class Boss extends Entity {
     /**
      * Take damage
      */
-    takeDamage(amount) {
+    takeDamage(amount, hit = null) {
         if (this.invincibilityFrames > 0 || this.isEntering) return false;
 
         this.health -= amount;
-        this.invincibilityFrames = 15;
+        this.invincibilityFrames = hit && hit.iframes ? hit.iframes : 15;
         this.hitFlash = 8;
         this.shakeAmount = 5;
 
@@ -1054,9 +1156,6 @@ class Boss extends Entity {
         // Render projectiles
         this.renderProjectiles(ctx, camera);
 
-        // Render adds
-        this.renderAdds(ctx, camera);
-
         if (!this.active) return;
 
         const screenPos = camera.worldToScreen(this.x, this.y);
@@ -1121,6 +1220,11 @@ class Boss extends Entity {
 
         this.renderBody(ctx, screenPos);
 
+        if (this.telegraph > 0) {
+            Utils.drawTelegraph(ctx, screenPos.x + this.width / 2, screenPos.y + this.height / 2,
+                this.width * 0.7, this.telegraph);
+        }
+
         ctx.restore();
 
         // Render phase announcement
@@ -1173,38 +1277,6 @@ class Boss extends Entity {
                 ctx.stroke();
             }
             ctx.setLineDash([]);
-        }
-
-        ctx.restore();
-    }
-
-    /**
-     * Render adds
-     */
-    renderAdds(ctx, camera) {
-        ctx.save();
-
-        for (const add of this.adds) {
-            if (!add.active) continue;
-
-            const screenPos = camera.worldToScreen(add.x, add.y);
-            const v = this.visuals;
-
-            // Small version of boss
-            ctx.fillStyle = v.primaryColor;
-            ctx.shadowColor = v.glowColor;
-            ctx.shadowBlur = 10;
-            ctx.globalAlpha = 0.8;
-
-            ctx.beginPath();
-            ctx.arc(screenPos.x, screenPos.y, 20, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Core
-            ctx.fillStyle = '#ffffff';
-            ctx.beginPath();
-            ctx.arc(screenPos.x, screenPos.y, 8, 0, Math.PI * 2);
-            ctx.fill();
         }
 
         ctx.restore();

@@ -6,7 +6,10 @@
 class CyclesSystem {
     constructor(startingCycles) {
         this.cycles = startingCycles || GAME_CONFIG.CYCLES.STARTING;
-        this.maxCycles = this.cycles;
+        this.maxCycles = 9999; // Bankable: cycles also pay for rerolls
+
+        // Set by the game so operative passives can change the economy
+        this.passives = null;
 
         // Cost tracking for stats
         this.totalSpent = 0;
@@ -36,7 +39,7 @@ class CyclesSystem {
      * Get cycle percentage
      */
     getPercentage() {
-        return this.cycles / this.maxCycles;
+        return Math.min(1, this.cycles / GAME_CONFIG.CYCLES.STARTING);
     }
 
     /**
@@ -44,7 +47,9 @@ class CyclesSystem {
      */
     spend(amount, type = 'generic') {
         if (this.cycles < amount) {
-            return false;
+            if (type === 'purchase') return false;
+            // Actions still happen when you can't afford them; they drain you dry
+            amount = this.cycles;
         }
 
         this.cycles -= amount;
@@ -60,7 +65,8 @@ class CyclesSystem {
      * Spend cycles for movement (per frame)
      */
     spendMove(distance) {
-        const cost = Math.abs(distance) * this.costs.MOVE_COST;
+        const mult = this.passives ? this.passives.getMoveCostMultiplier() : 1;
+        const cost = Math.abs(distance) * this.costs.MOVE_COST * mult;
         if (cost > 0) {
             this.cycles -= cost;
             this.totalSpent += cost;
@@ -72,29 +78,44 @@ class CyclesSystem {
      * Spend cycles for jump
      */
     spendJump() {
-        return this.spend(this.costs.JUMP_COST, 'jump');
+        return this.spend(this.costs.JUMP_COST * this.actionMultiplier(), 'jump');
     }
 
     /**
      * Spend cycles for attack
      */
-    spendAttack() {
-        return this.spend(this.costs.ATTACK_COST, 'attack');
+    spendAttack(costMultiplier = 1) {
+        return this.spend(this.costs.ATTACK_COST * this.actionMultiplier() * costMultiplier, 'attack');
     }
 
     /**
      * Spend cycles for interaction
      */
     spendInteract() {
-        return this.spend(this.costs.INTERACT_COST, 'interact');
+        return this.spend(this.costs.INTERACT_COST * this.actionMultiplier(), 'interact');
     }
 
     /**
      * Apply damage penalty
      */
     applyDamagePenalty() {
-        this.spend(this.costs.DAMAGE_PENALTY, 'damage');
+        const mult = this.passives ? this.passives.getDamagePenaltyMultiplier() : 1;
+        this.spend(this.costs.DAMAGE_PENALTY * mult, 'damage');
         this.flashTimer = 30;
+    }
+
+    actionMultiplier() {
+        return this.passives ? this.passives.getActionCostMultiplier() : 1;
+    }
+
+    /**
+     * Gain cycles from something picked up in the world.
+     * Returns the amount actually gained, for on-screen messages.
+     */
+    gainPickup(amount) {
+        const total = Math.floor(amount * (this.passives ? this.passives.getPickupMultiplier() : 1));
+        this.gain(total);
+        return total;
     }
 
     /**
@@ -185,7 +206,6 @@ class CyclesSystem {
      */
     reset(startingCycles) {
         this.cycles = startingCycles || GAME_CONFIG.CYCLES.STARTING;
-        this.maxCycles = this.cycles;
         this.totalSpent = 0;
         this.totalGained = 0;
         this.isLow = false;

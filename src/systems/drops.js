@@ -31,8 +31,7 @@ class DropSystem {
                 icon: '◈',
                 duration: 0,
                 effect: (game) => {
-                    const cycles = 25;
-                    game.cycles.gain(cycles);
+                    const cycles = game.cycles.gainPickup(25);
                     return `+${cycles} CYCLES`;
                 }
             },
@@ -340,8 +339,8 @@ class DropSystem {
      */
     rollDrops(x, y, enemyType = 'normal') {
         // Boss has guaranteed drops + bonus rolls
-        const rollCount = enemyType === 'boss' ? 5 : 1;
-        const bonusChance = enemyType === 'boss' ? 2.0 : 1.0;
+        const rollCount = { boss: 5, elite: 3 }[enemyType] || 1;
+        const bonusChance = enemyType === 'normal' ? 1.0 : 2.0;
 
         for (let i = 0; i < rollCount; i++) {
             for (const drop of this.dropTypes) {
@@ -397,7 +396,10 @@ class DropSystem {
             drop.lifetime--;
 
             // Magnet effect
-            const magnetRange = game.tempBuffs?.magnetRange || 60;
+            const magnetRange = Math.max(
+                game.tempBuffs?.magnetRange || 60,
+                game.upgradeSystem?.modifiers.itemPickupRange || 60
+            );
             const dx = game.player.x - drop.x;
             const dy = game.player.y - drop.y;
             const dist = Math.sqrt(dx * dx + dy * dy);

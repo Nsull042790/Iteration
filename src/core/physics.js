@@ -25,6 +25,7 @@ class Physics {
     resolveCollisions(entity, platforms) {
         // Reset grounded state
         entity.isGrounded = false;
+        entity.groundPlatform = null;
 
         // Wall contact: 0 = none, 1 = wall on right, -1 = wall on left
         entity.wallContact = 0;
@@ -34,7 +35,8 @@ class Physics {
 
         // Check each platform
         for (const platform of platforms) {
-            if (!platform.active) continue;
+            // One-way platforms are handled below; hazards never block movement
+            if (!platform.active || platform.oneWay || platform.deadly) continue;
 
             const platBounds = platform.getBounds();
 
@@ -63,9 +65,7 @@ class Physics {
 
                     if (minOverlapY < 0) {
                         // Landing on top
-                        entity.isGrounded = true;
-                        entity.velocityY = 0;
-                        entity.coyoteTime = GAME_CONFIG.PLAYER.COYOTE_TIME;
+                        this.land(entity, platform);
                     } else {
                         // Hitting from below
                         entity.velocityY = 0;
@@ -78,9 +78,11 @@ class Physics {
             }
         }
 
-        // Handle one-way platforms (pass through from below)
+        // Handle one-way platforms (pass through from below, or from above
+        // while the entity is deliberately dropping through)
+        const dropping = entity.dropThroughTimer > 0;
         for (const platform of platforms) {
-            if (!platform.oneWay || !platform.active) continue;
+            if (dropping || !platform.oneWay || !platform.active) continue;
 
             const platBounds = platform.getBounds();
 
@@ -91,14 +93,50 @@ class Physics {
 
                 if (wasAbove && Utils.rectsOverlap(bounds, platBounds)) {
                     entity.y = platBounds.y - entity.height;
-                    entity.velocityY = 0;
-                    entity.isGrounded = true;
-                    entity.coyoteTime = GAME_CONFIG.PLAYER.COYOTE_TIME;
+                    bounds.y = entity.y;
+                    this.land(entity, platform);
+                }
+            }
+        }
+
+        // Standing exactly on a surface is not an overlap, so without this
+        // check "grounded" would flicker off every other frame
+        if (!entity.isGrounded && entity.velocityY >= 0) {
+            const feetY = entity.y + entity.height;
+            for (const platform of platforms) {
+                if (!platform.active || platform.deadly) continue;
+                if (platform.oneWay && dropping) continue;
+                if (Math.abs(feetY - platform.y) <= 1 &&
+                    entity.x < platform.x + platform.width &&
+                    entity.x + entity.width > platform.x) {
+                    entity.y = platform.y - entity.height;
+                    this.land(entity, platform);
+                    break;
                 }
             }
         }
 
         return entity.isGrounded;
+    }
+
+    /**
+     * Put an entity on top of a platform
+     */
+    land(entity, platform) {
+        entity.isGrounded = true;
+        entity.groundPlatform = platform;
+        entity.velocityY = 0;
+        entity.coyoteTime = GAME_CONFIG.PLAYER.COYOTE_TIME;
+    }
+
+    /**
+     * Move an entity along with the moving platform it is standing on
+     */
+    carryWithPlatform(entity) {
+        const platform = entity.groundPlatform;
+        if (!platform || !platform.moving || !entity.isGrounded) return;
+        entity.x += platform.deltaX || 0;
+        entity.y = platform.y - entity.height;
     }
 
     /**

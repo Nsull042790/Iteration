@@ -6,6 +6,7 @@
 class TouchControls {
     constructor(inputHandler) {
         this.input = inputHandler;
+        this.taps = {}; // Presses since the last frame, however short
         this.enabled = false;
         this.isMobile = this.detectMobile();
 
@@ -26,6 +27,8 @@ class TouchControls {
             attack: false,
             jump: false,
             interact: false,
+            dash: false,
+            special: false,
             weapon1: false,
             weapon2: false,
             weapon3: false
@@ -102,6 +105,13 @@ class TouchControls {
         // Interact button (smaller)
         const interactBtn = this.createButton('interact', 'USE', 'touch-btn-interact');
         rightSide.appendChild(interactBtn);
+
+        // Dash and limit break, above the weapon row
+        const abilityRow = document.createElement('div');
+        abilityRow.className = 'ability-row';
+        abilityRow.appendChild(this.createButton('dash', 'DASH', 'touch-btn-ability'));
+        abilityRow.appendChild(this.createButton('special', 'LIMIT', 'touch-btn-ability'));
+        rightSide.appendChild(abilityRow);
 
         // Weapon buttons row
         const weaponRow = document.createElement('div');
@@ -243,6 +253,7 @@ class TouchControls {
         for (const touch of e.changedTouches) {
             this.buttonTouches[touch.identifier] = action;
             this.buttons[action] = true;
+            this.taps[action] = true;
             btn.classList.add('active');
         }
     }

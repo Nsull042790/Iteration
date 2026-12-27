@@ -15,11 +15,13 @@ class Boss extends Entity {
         const levelMultiplier = 1 + (level - 1) * 0.2 + Math.max(0, level - 2) * 0.1;
 
         // Stats - more forgiving for early levels
-        this.health = Math.floor(200 * levelMultiplier);
+        // Health has its own curve: it must keep up with the player's full build
+        const depth = level - 1;
+        this.health = Math.floor(350 * (1 + depth * 0.18 + depth * depth * 0.045));
         this.maxHealth = this.health;
-        this.damage = Math.floor(8 + level * 2);
+        this.damage = Math.floor(7 + level * 2.4);
         this.speed = 2 + level * 0.3;
-        this.cycleReward = Math.floor(200 * levelMultiplier);
+        this.cycleReward = 150 + level * 25;
 
         // Phase system (WoW-style)
         this.phase = 1; // 1, 2, or 3
@@ -454,6 +456,8 @@ class Boss extends Entity {
         this.currentAttack = attackType;
         this.attackTimer = 0;
         this.attackZone = null;
+        const passives = window.game && window.game.passives;
+        this.foresight = this.foresightLeft = passives ? passives.getTelegraphBonusFrames() : 0;
         if (window.game && window.game.audio) {
             window.game.audio.playTelegraph(true);
         }
@@ -477,12 +481,21 @@ class Boss extends Entity {
      * Execute the current attack
      */
     executeCurrentAttack(player, dx, dy, distToPlayer) {
+        // SAGE reads the attack before it begins
+        if (this.foresightLeft > 0) {
+            this.foresightLeft--;
+            this.telegraph = (this.foresight - this.foresightLeft) /
+                (this.foresight + this.getWindup(this.currentAttack));
+            this.aggressiveMovement(player, dx, dy, distToPlayer);
+            return;
+        }
         this.attackTimer++;
 
         // One shared warning for every attack: it fills up until the first
         // moment the attack can hurt, then switches off
         const windup = this.getWindup(this.currentAttack);
-        this.telegraph = this.attackTimer < windup ? this.attackTimer / windup : 0;
+        this.telegraph = this.attackTimer < windup
+            ? (this.foresight + this.attackTimer) / (this.foresight + windup) : 0;
 
         switch (this.currentAttack) {
             case 'dash':
@@ -570,7 +583,7 @@ class Boss extends Entity {
         } else if (this.attackTimer < dropFrame) {
             if (this.attackTimer < lockFrame) {
                 // Track player in air
-                this.velocityX = Utils.clamp(dx * 0.22, -13, 13);
+                this.velocityX = Utils.clamp(dx * 0.22, -17, 17);
             } else {
                 // Landing spot is locked: brake to a stop above it
                 this.velocityX *= 0.6;

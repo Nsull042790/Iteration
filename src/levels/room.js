@@ -476,6 +476,34 @@ class Room {
     }
 
     /**
+     * Electrified strips that hurt the player on touch
+     */
+    getHazards() {
+        return this.platforms.filter(p => p.active && p.deadly);
+    }
+
+    /**
+     * Pick a floor position for something `width` wide, clear of hazards
+     */
+    findFloorX(minX, maxX, width) {
+        const hazards = this.getHazards();
+        let x = Utils.random(minX, maxX);
+        for (let i = 0; i < 20; i++) {
+            if (!hazards.some(h => x < h.x + h.width + 30 && x + width > h.x - 30)) break;
+            x = Utils.random(minX, maxX);
+        }
+        return x;
+    }
+
+    /**
+     * Platforms that stay put, for placing chests and enemies
+     */
+    getPerches(minWidth = 60) {
+        return this.platforms.filter(p =>
+            p.active && !p.moving && !p.deadly && p.width >= minWidth && p.width < 400 && p.y < 540 && p.y > 60);
+    }
+
+    /**
      * Get all active platforms
      */
     getActivePlatforms() {
@@ -510,14 +538,18 @@ function generateRandomRoom(level = 1, zoneIndex = 0) {
     room.createPlatform(-32, 0, 32, room.height, { style: 'solid', zoneColors });
     room.createPlatform(room.width, 0, 32, room.height, { style: 'solid', zoneColors });
 
-    // Floor - safe for level 1, deadly for higher levels
-    if (level === 1) {
-        // Safe floor for beginners
-        room.createPlatform(0, room.height - 32, room.width, 32, { style: 'grid', zoneColors });
-    } else {
-        // Deadly pit for higher levels
-        room.createPlatform(0, room.height - 20, room.width, 20, {
-            style: 'solid',
+    // Floor, with electrified strips to jump over from level 2 onward.
+    // Strips hurt the player only and never block movement.
+    room.floorY = room.height - 32;
+    room.createPlatform(0, room.floorY, room.width, 32, { style: 'grid', zoneColors });
+    const hazardCount = level === 1 ? 0 : Math.min(4, 1 + Math.floor(level / 3));
+    const hazardStart = 360; // keep the spawn area clear
+    const hazardLane = (room.width - hazardStart - 100) / Math.max(1, hazardCount);
+    for (let i = 0; i < hazardCount; i++) {
+        const width = Utils.randomInt(100, 150);
+        const x = hazardStart + i * hazardLane + Utils.random(0, hazardLane - width - 80);
+        room.createPlatform(x, room.floorY - 6, width, 10, {
+            style: 'energy',
             deadly: true,
             zoneColors
         });
@@ -541,7 +573,8 @@ function generateRandomRoom(level = 1, zoneIndex = 0) {
     // Height tiers based on level
     const maxTiers = level === 1 ? 3 : level === 2 ? 4 : 5;
     const tierHeight = 120;
-    const baseY = room.height - (level === 1 ? 100 : 80);
+    // Low enough to hop onto, high enough to walk under
+    const baseY = room.height - 130;
 
     // Track placed platforms for overlap checking
     const placedPlatforms = [];
@@ -702,8 +735,63 @@ function generateRandomRoom(level = 1, zoneIndex = 0) {
         }
     }
 
+    connectPlatforms(room, checkOverlap, addPlatform, zoneColors);
+
     // Set spawn point
     room.setSpawnPoint(135, spawnY - 40);
 
     return room;
+}
+
+/**
+ * Platforms that no chain of ordinary jumps leads to. Moving platforms are
+ * ignored: they are a bonus route, never the only one.
+ */
+function findUnreachablePlatforms(room) {
+    const maxRise = 160; // a full jump clears 170
+    const ledges = room.platforms.filter(p =>
+        p.active && !p.moving && !p.deadly && p.x >= 0 && p.x < room.width && p.y < room.floorY);
+    const reached = [{ x: 0, y: room.floorY, width: room.width }];
+    let waiting = ledges;
+    let progress = true;
+
+    while (progress) {
+        const stillWaiting = waiting.filter(target => {
+            const reachable = reached.some(from => {
+                const rise = from.y - target.y;
+                const gap = Math.max(0, target.x - (from.x + from.width), from.x - (target.x + target.width));
+                return rise <= maxRise && gap <= (rise <= 0 ? 240 : 190 - rise * 0.5);
+            });
+            if (reachable) reached.push(target);
+            return !reachable;
+        });
+        progress = stillWaiting.length < waiting.length;
+        waiting = stillWaiting;
+    }
+    return waiting;
+}
+
+/**
+ * Add a step under every platform that can't be reached, so no enemy or
+ * chest is ever stranded. A platform with no space for a step is removed.
+ */
+function connectPlatforms(room, checkOverlap, addPlatform, zoneColors) {
+    const stepWidth = 90;
+    for (let i = 0; i < 40; i++) {
+        const stranded = findUnreachablePlatforms(room);
+        if (stranded.length === 0) return;
+
+        const target = stranded.reduce((low, p) => (p.y > low.y ? p : low));
+        const centerX = target.x + target.width / 2 - stepWidth / 2;
+        const y = target.y + 115;
+        const x = [0, -70, 70, -130, 130]
+            .map(offset => Utils.clamp(centerX + offset, 20, room.width - stepWidth - 20))
+            .find(candidate => !checkOverlap(candidate, y, stepWidth, 20));
+
+        if (x === undefined) {
+            room.platforms.splice(room.platforms.indexOf(target), 1);
+        } else {
+            addPlatform(x, y, stepWidth, 20, { style: 'solid', oneWay: true, zoneColors });
+        }
+    }
 }

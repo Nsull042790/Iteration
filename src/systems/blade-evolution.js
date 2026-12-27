@@ -9,7 +9,8 @@ class BladeEvolution {
         this.currentTier = 0;
 
         // Blade tiers with colors, abilities, and visual properties
-        // LOWER thresholds for faster, more satisfying progression
+        // Tuned so the first evolution lands mid-level 1 and the final form
+        // arrives late in the run, leaving something to chase in every zone
         this.tiers = [
             {
                 name: 'BASIC',
@@ -31,7 +32,7 @@ class BladeEvolution {
             },
             {
                 name: 'CHARGED',
-                xpRequired: 15,  // ~2 kills
+                xpRequired: 40,  // mid level 1
                 color: '#00ff88',
                 glowColor: '#00ff88',
                 damageMultiplier: 1.2,
@@ -53,7 +54,7 @@ class BladeEvolution {
             },
             {
                 name: 'ENHANCED',
-                xpRequired: 40,  // ~4 kills
+                xpRequired: 240,  // around level 3
                 color: '#ffdd00',
                 glowColor: '#ffdd00',
                 damageMultiplier: 1.4,
@@ -75,7 +76,7 @@ class BladeEvolution {
             },
             {
                 name: 'OVERCLOCKED',
-                xpRequired: 80,  // ~8 kills
+                xpRequired: 560,  // around level 5
                 color: '#ff8800',
                 glowColor: '#ff8800',
                 damageMultiplier: 1.7,
@@ -100,7 +101,7 @@ class BladeEvolution {
             },
             {
                 name: 'CORRUPTED',
-                xpRequired: 130, // ~13 kills
+                xpRequired: 1000, // around level 7
                 color: '#ff00ff',
                 glowColor: '#ff00ff',
                 damageMultiplier: 2.0,
@@ -122,7 +123,7 @@ class BladeEvolution {
             },
             {
                 name: 'TRANSCENDED',
-                xpRequired: 200, // ~20 kills or boss + kills
+                xpRequired: 1550, // around level 9
                 color: '#ffffff',
                 glowColor: '#ff00ff',
                 secondaryColor: '#00ffff',
@@ -252,6 +253,14 @@ class BladeEvolution {
 
         // Return true if evolved
         return this.currentTier > previousTier;
+    }
+
+    /**
+     * Lose a share of the progress inside the current tier (never the tier)
+     */
+    loseProgress(fraction) {
+        const floor = this.tiers[this.currentTier].xpRequired;
+        this.xp = floor + Math.floor((this.xp - floor) * (1 - fraction));
     }
 
     /**

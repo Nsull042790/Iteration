@@ -74,7 +74,9 @@ class Platform {
 
             // Smooth interpolation
             const t = (1 - Math.cos(this.moveProgress * Math.PI)) / 2;
+            const prevX = this.x;
             this.x = Utils.lerp(this.moveStartX, this.moveEndX, t);
+            this.deltaX = this.x - prevX;
             this.y = Utils.lerp(this.moveStartY, this.moveEndY, t);
         }
 

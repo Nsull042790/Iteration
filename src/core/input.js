@@ -62,6 +62,10 @@ class InputHandler {
         this.actionBufferMax = 10;
         this.actionBuffers = { attack: 0, dash: 0, special: 0, click: 0 };
 
+        // Presses since the last frame. A tap can start and end between two
+        // frames on a slow device, and must still count.
+        this.taps = {};
+
         this._setupListeners();
     }
 
@@ -79,6 +83,7 @@ class InputHandler {
                 e.preventDefault();
             }
             this.keys[e.code] = true;
+            if (!e.repeat) this.taps[e.code] = true;
         });
 
         window.addEventListener('keyup', (e) => {
@@ -96,7 +101,7 @@ class InputHandler {
 
         // Mouse click listeners
         window.addEventListener('mousedown', (e) => {
-            if (e.button === 0) this.mouse.leftDown = true;  // Left click
+            if (e.button === 0) this.mouse.leftDown = this.mouse.leftTapped = true;  // Left click
             if (e.button === 2) this.mouse.rightDown = true; // Right click
         });
 
@@ -145,26 +150,32 @@ class InputHandler {
                 this.justReleased[key] = true;
             }
         }
+        for (const key in this.taps) {
+            if (!this.previousKeys[key]) this.justPressed[key] = true;
+        }
+        this.taps = {};
 
         // Update touch just pressed detection
         this.touchJustPressed = {};
         if (this.touchControls && this.touchControls.enabled) {
-            const touchActions = ['attack', 'jump', 'interact', 'weapon1', 'weapon2', 'weapon3'];
+            const touchActions = ['attack', 'jump', 'interact', 'dash', 'special', 'weapon1', 'weapon2', 'weapon3'];
             for (const action of touchActions) {
                 const current = this.touchControls.buttons[action];
                 const previous = this.previousTouchState[action] || false;
-                if (current && !previous) {
+                if ((current || this.touchControls.taps[action]) && !previous) {
                     this.touchJustPressed[action] = true;
                 }
                 this.previousTouchState[action] = current;
             }
+            this.touchControls.taps = {};
         }
 
         // Update mouse just pressed detection
         this.mouseJustPressed = {
-            left: this.mouse.leftDown && !this.previousMouseState.left,
+            left: (this.mouse.leftDown || this.mouse.leftTapped) && !this.previousMouseState.left,
             right: this.mouse.rightDown && !this.previousMouseState.right
         };
+        this.mouse.leftTapped = false;
         this.previousMouseState = {
             left: this.mouse.leftDown,
             right: this.mouse.rightDown
@@ -239,6 +250,8 @@ class InputHandler {
             if (action === 'attack' && this.touchJustPressed.attack) return true;
             if (action === 'jump' && this.touchJustPressed.jump) return true;
             if (action === 'interact' && this.touchJustPressed.interact) return true;
+            if (action === 'dash' && this.touchJustPressed.dash) return true;
+            if (action === 'special' && this.touchJustPressed.special) return true;
         }
 
         return false;
@@ -284,6 +297,9 @@ class InputHandler {
 
     clearBuffers() {
         this.jumpBuffer = 0;
+        this.taps = {};
+        this.mouse.leftTapped = false;
+        if (this.touchControls) this.touchControls.taps = {};
         for (const action in this.actionBuffers) this.actionBuffers[action] = 0;
     }
 

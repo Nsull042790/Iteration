@@ -101,11 +101,13 @@ class GhostSystem {
     /**
      * Spawn ghosts for a level based on death records
      */
-    spawnGhostsForLevel(level, roomWidth) {
+    spawnGhostsForLevel(level, roomWidth, passives = null) {
         this.ghosts = [];
 
-        // Find deaths that occurred on this level
-        const levelDeaths = this.deathRecords.filter(d => d.level === level);
+        // Find deaths that occurred on this level (REVENANT and VOID call
+        // on every past death)
+        const useAll = !!passives && passives.usesAllGhosts();
+        const levelDeaths = this.deathRecords.filter(d => useAll || d.level === level);
 
         if (levelDeaths.length === 0) return;
 
@@ -115,6 +117,19 @@ class GhostSystem {
 
         for (const death of selected) {
             this.spawnGhost(death, roomWidth);
+        }
+
+        // REVENANT: up to two ghosts fight on your side
+        if (passives && passives.has('deathEcho')) {
+            this.ghosts.slice(0, 2).forEach(ghost => {
+                ghost.ally = true;
+                ghost.hostile = false;
+                ghost.typeData = { ...ghost.typeData, name: 'DEATH ECHO', coreColor: '#66ffcc', color: 'rgba(102, 255, 204, 0.6)' };
+            });
+        }
+        // VOID: every ghost is food
+        if (passives && passives.has('consume')) {
+            this.ghosts.forEach(ghost => { ghost.hostile = false; });
         }
     }
 
@@ -194,7 +209,9 @@ class GhostSystem {
                 ghost.invincibilityFrames--;
             }
 
-            if (ghost.hostile) {
+            if (ghost.ally) {
+                this.updateAllyGhost(ghost, player, game);
+            } else if (ghost.hostile) {
                 // Hostile ghost AI - chase player
                 this.updateHostileGhost(ghost, player, game);
             } else {
@@ -205,6 +222,41 @@ class GhostSystem {
 
         // Remove inactive ghosts
         this.ghosts = this.ghosts.filter(g => g.active);
+    }
+
+    /**
+     * Allied ghost: hunts the nearest enemy, otherwise trails the player
+     */
+    updateAllyGhost(ghost, player, game) {
+        const foes = game.enemies.filter(e => e.active);
+        if (game.boss && game.boss.active && !game.boss.isEntering) foes.push(game.boss);
+
+        let target = null;
+        let best = 500;
+        for (const foe of foes) {
+            const d = Utils.distance(ghost.x, ghost.y, foe.x + foe.width / 2, foe.y + foe.height / 2);
+            if (d < best) {
+                best = d;
+                target = foe;
+            }
+        }
+
+        const goal = target
+            ? { x: target.x + target.width / 2, y: target.y + target.height / 2 }
+            : { x: player.x - 40, y: player.y - 20 };
+        const dx = goal.x - ghost.x;
+        const dy = goal.y - ghost.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist > 25) {
+            ghost.x += (dx / dist) * 3;
+            ghost.y += (dy / dist) * 3;
+        }
+
+        if (ghost.attackCooldown > 0) ghost.attackCooldown--;
+        if (target && dist < 25 + target.width / 2 && ghost.attackCooldown <= 0) {
+            target.takeDamage(Math.floor(game.computePlayerDamage().damage * 0.4));
+            ghost.attackCooldown = 50;
+        }
     }
 
     /**
@@ -237,6 +289,10 @@ class GhostSystem {
                 // Damage player
                 const actualDamage = game.calculateDamageTaken(ghost.damage);
                 if (actualDamage > 0 && player.takeDamage(actualDamage)) {
+                    game.audio.playPlayerHurt();
+                    game.cycles.applyDamagePenalty();
+                    game.breakCombo();
+                    game.currentKillStreak = 0;
                     game.camera.addShake(4, 8);
                     game.hud.addMessage('SHADE ATTACKS!', 'warning');
                     ghost.attackCooldown = 60; // 1 second cooldown
@@ -249,7 +305,7 @@ class GhostSystem {
             const attackBounds = player.getAttackBounds();
             if (attackBounds && this.checkBoundsCollision(attackBounds, ghost)) {
                 // Take damage
-                const damage = 25 * game.weaponSystem.getDamageMultiplier();
+                const { damage } = game.computePlayerDamage();
                 ghost.health -= damage;
                 ghost.invincibilityFrames = 15;
 
@@ -291,19 +347,23 @@ class GhostSystem {
                 game.runStats.recordGhostInteraction(ghost.type, false);
             }
 
+            if (game.passives.has('consume')) {
+                player.health = Math.min(player.health + 20, player.maxHealth);
+            }
+
             // Apply bonus based on ghost type
             switch (ghost.type) {
                 case 'enemy':
-                    game.cycles.gain(25);
+                    game.cycles.gainPickup(25);
                     break;
                 case 'fall':
                     player.health = Math.min(player.health + 15, player.maxHealth);
                     break;
                 case 'cycles':
-                    game.cycles.gain(100);
+                    game.cycles.gainPickup(100);
                     break;
                 default:
-                    game.cycles.gain(25);
+                    game.cycles.gainPickup(25);
             }
 
             // Spawn absorption particles

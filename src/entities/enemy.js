@@ -303,21 +303,25 @@ class Enemy extends Entity {
 
             // Wind up, then dive. The windup starts early so the dive itself
             // comes no sooner or later than swoopCooldown says.
+            const windup = this.getWindup();
             const windupLeft = this.swoopCooldown - this.swoopTimer;
-            if (this.windupFrames > 0 || (windupLeft <= Enemy.WASP_WINDUP && distToPlayer < 260)) {
+            if (this.windupFrames > 0 || (windupLeft <= windup && distToPlayer < 260)) {
                 if (this.windupFrames === 0) this.announceAttack();
                 this.windupFrames++;
-                this.telegraph = Math.min(1, this.windupFrames / Enemy.WASP_WINDUP);
+                this.telegraph = Math.min(1, this.windupFrames / windup);
 
                 // Hang still and rear back away from the target
-                this.velocityX = -Math.sign(px - cx) * 0.8;
-                this.velocityY = -0.8;
+                // (SAGE's early warning plays while it still hovers as usual)
+                if (windup - this.windupFrames < Enemy.WASP_WINDUP) {
+                    this.velocityX = -Math.sign(px - cx) * 0.8;
+                    this.velocityY = -0.8;
+                }
 
                 // Lock the target shortly before diving so it can be dodged
-                if (this.windupFrames <= Enemy.WASP_WINDUP - 6 || !this.swoopTarget) {
+                if (this.windupFrames <= windup - 6 || !this.swoopTarget) {
                     this.swoopTarget = { x: px, y: py };
                 }
-                if (this.windupFrames >= Enemy.WASP_WINDUP) {
+                if (this.windupFrames >= windup) {
                     this.windupFrames = 0;
                     this.isSwooping = true;
                     this.swoopFrames = 40;
@@ -356,12 +360,14 @@ class Enemy extends Entity {
             this.velocityX *= 0.8;
         }
 
+        const windup = this.getWindup();
+
         // Fire sequence: charge telegraph, then shoot
-        if (this.fireTimer >= this.fireCooldown && distToPlayer < 360) {
+        if (this.fireTimer >= this.fireCooldown - (windup - Enemy.ARC_WINDUP) && distToPlayer < 360) {
             if (this.chargeUpFrames === 0) this.announceAttack();
             this.chargeUpFrames++;
-            this.telegraph = Math.min(1, this.chargeUpFrames / 35);
-            if (this.chargeUpFrames >= 35) {
+            this.telegraph = Math.min(1, this.chargeUpFrames / windup);
+            if (this.chargeUpFrames >= windup) {
                 this.fireBolt(player);
                 this.fireTimer = 0;
                 this.chargeUpFrames = 0;
@@ -466,6 +472,16 @@ class Enemy extends Entity {
         // Face player
         const dx = player.x - this.x;
         this.facingRight = dx > 0;
+    }
+
+    /**
+     * Frames of warning before this enemy's attack. SAGE sees attacks coming
+     * earlier than anyone else.
+     */
+    getWindup() {
+        const base = this.type === 'wasp' ? Enemy.WASP_WINDUP : Enemy.ARC_WINDUP;
+        const passives = window.game && window.game.passives;
+        return base + (passives ? passives.getTelegraphBonusFrames() : 0);
     }
 
     /**
@@ -1298,3 +1314,4 @@ class Enemy extends Entity {
 
 // Frames of warning before a wasp dives
 Enemy.WASP_WINDUP = 24;
+Enemy.ARC_WINDUP = 35;

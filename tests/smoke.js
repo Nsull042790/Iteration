@@ -200,7 +200,7 @@ const tests = {
         if (m.type() === 'error') errors.push(m.text());
     });
 
-    await page.goto(`http://localhost:${server.address().port}/`);
+    await page.goto(`http://localhost:${server.address().port}/?play=iteration`);
     await page.waitForFunction(() => window.game);
     await page.waitForTimeout(1500);
     await page.click('#splash-enter-btn');

@@ -19,6 +19,7 @@
     <meta name="twitter:description" content="A neon roguelike where the simulation learns from every death. Play free in your browser.">
     <meta name="twitter:image" content="https://nsull042790.github.io/Iteration/marketing/og.png">
     <link rel="stylesheet" href="styles.css?v=20261227b">
+    <link rel="stylesheet" href="src/arcade/arcade.css?v=20261227a">
 </head>
 <body>
     <div id="game-container">
@@ -52,6 +53,14 @@
                 </button>
                 <div class="splash-hint">Click to initialize audio systems</div>
             </div>
+        </div>
+
+        <!-- Arcade Menu: choose a game. src/arcade/arcade.js -->
+        <div id="arcade-screen" class="screen hidden">
+            <p class="arcade-brand">AXIOM ARCADE</p>
+            <h1 class="arcade-heading">Choose your simulation</h1>
+            <div id="arcade-cabinets" class="arcade-cabinets"></div>
+            <p class="arcade-hint">Left and right to choose, Enter to play</p>
         </div>
 
         <!-- Title Screen -->
@@ -231,6 +240,8 @@
             <div class="title-hint">
                 <span class="key-hint">SPACE</span> or <span class="key-hint">ENTER</span> to breach containment
             </div>
+
+            <button id="arcade-btn" class="arcade-return" title="Choose another game">◀ ARCADE</button>
 
             <!-- Mute Button -->
             <button id="mute-btn" class="mute-button" title="Toggle Sound">
@@ -1180,6 +1191,7 @@
     </div>
 
     <!-- Core Systems -->
+    <script src="src/arcade/arcade.js?v=20261227a"></script>
     <script src="src/utils/helpers.js?v=20261227b"></script>
     <script src="src/core/constants.js?v=20261227b"></script>
     <script src="src/systems/comfort.js?v=20261227b"></script>

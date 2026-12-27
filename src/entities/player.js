@@ -33,6 +33,8 @@ class Player extends Entity {
         this.attackFrame = 0;
         this.attackDuration = 15;
         this.attackCooldown = 0;
+        this.swingId = 0;            // Each swing can hit a target only once
+        this.knockbackFrames = 0;    // Brief loss of steering after being hit
 
         // Animation state
         this.state = 'idle'; // idle, run, jump, fall, attack
@@ -105,7 +107,7 @@ class Player extends Entity {
         if (this.isDashing) return;
 
         // Horizontal movement
-        const horizontal = input.getHorizontal();
+        const horizontal = this.knockbackFrames > 0 ? 0 : input.getHorizontal();
 
         if (horizontal !== 0) {
             this.velocityX += horizontal * this.speed * 0.3;
@@ -125,8 +127,10 @@ class Player extends Entity {
         // Special ability
         this.handleSpecial(input);
 
-        // Update facing direction based on movement
-        if (Math.abs(this.velocityX) > 0.5) {
+        // Update facing direction based on movement (not while knocked back)
+        if (this.knockbackFrames > 0) {
+            this.knockbackFrames--;
+        } else if (Math.abs(this.velocityX) > 0.5) {
             this.facingRight = this.velocityX > 0;
         }
     }
@@ -140,7 +144,9 @@ class Player extends Entity {
             return;
         }
 
-        if (input.isActionJustPressed('dash') && !this.isDashing) {
+        if (input.isBuffered('dash') && !this.isDashing) {
+            input.consumeBuffer('dash');
+            this.knockbackFrames = 0;
             this.isDashing = true;
             this.dashTimer = 0;
             if (window.game && window.game.achievements) {
@@ -159,7 +165,8 @@ class Player extends Entity {
      * Handle special ability input (limit break)
      */
     handleSpecial(input) {
-        if (input.isActionJustPressed('special') && this.specialMeter >= this.specialMeterMax && !this.isUsingSpecial) {
+        if (input.isBuffered('special') && this.specialMeter >= this.specialMeterMax && !this.isUsingSpecial) {
+            input.consumeBuffer('special');
             this.activateSpecial();
         }
     }
@@ -268,7 +275,8 @@ class Player extends Entity {
         }
 
         // Start charging when attack is pressed
-        if (input.isActionJustPressed('attack') && !this.isAttacking && !this.isCharging) {
+        if (input.isBuffered('attack') && !this.isAttacking && !this.isCharging) {
+            input.consumeBuffer('attack');
             this.isCharging = true;
             this.chargeTimer = 0;
             this.chargeLevel = 0;
@@ -293,18 +301,12 @@ class Player extends Entity {
         if (this.isCharging && !input.isActionHeld('attack')) {
             this.isCharging = false;
             this.isAttacking = true;
+            this.swingId++;
             this.attackFrame = 0;
             // Cooldown scales with charge level (higher charge = longer cooldown)
             this.attackCooldown = 15 + (this.chargeLevel * 5);
         }
 
-        // Quick tap attack (released before any charge built up)
-        if (input.isActionJustPressed('attack') && !this.isAttacking && !this.isCharging) {
-            this.isAttacking = true;
-            this.attackFrame = 0;
-            this.chargeLevel = 0;
-            this.attackCooldown = 20;
-        }
     }
 
     /**
@@ -318,6 +320,7 @@ class Player extends Entity {
 
         // Start attack
         this.isAttacking = true;
+        this.swingId++;
         this.attackFrame = 0;
         this.chargeLevel = 0;
         this.attackCooldown = 20;
@@ -531,6 +534,16 @@ class Player extends Entity {
         }
 
         return true;
+    }
+
+    /**
+     * Shove the player away from whatever hit them
+     */
+    applyKnockback(sourceX) {
+        if (this.isDashing) return;
+        const dir = Math.sign((this.x + this.width / 2) - sourceX) || (this.facingRight ? -1 : 1);
+        this.velocityX = dir * 7;
+        this.knockbackFrames = 8;
     }
 
     /**

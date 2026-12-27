@@ -185,12 +185,18 @@ class Game {
         window.addEventListener('keydown', (e) => {
             if (e.code === 'Escape' || e.code === 'KeyP') {
                 // Don't allow pause during victory sequence or victory wait
-                if (this.state === 'playing' && !this.victoryWaiting && !this.victoryActive) {
+                if (this.state === 'playing' && !this.victoryWaiting && !this.victoryActive &&
+                    !this.isSettingsOpen()) {
                     this.togglePause();
                 }
             }
+            // O key opens settings when paused
+            if (e.code === 'KeyO' && this.state === 'playing' && this.isPaused &&
+                !this.showingFAQ && !this.isSettingsOpen()) {
+                this.showAudioModal();
+            }
             // M key to go to main menu when paused
-            if (e.code === 'KeyM' && this.state === 'playing' && this.isPaused) {
+            if (e.code === 'KeyM' && !this.isSettingsOpen() && this.state === 'playing' && this.isPaused) {
                 this.returnToMainMenu();
             }
         });
@@ -3127,20 +3133,42 @@ class Game {
             if (muteBtn) this.updateMuteButton(muteBtn);
         };
 
+        // Comfort options
+        const comfort = window.comfortSettings;
+        const shakeSlider = document.getElementById('shake-strength');
+        const shakeValue = document.getElementById('shake-strength-value');
+        const flashToggle = document.getElementById('reduce-flashing');
+        shakeSlider.value = comfort.shake;
+        shakeValue.textContent = `${comfort.shake}%`;
+        flashToggle.checked = comfort.reduceFlashing;
+        shakeSlider.oninput = () => {
+            shakeValue.textContent = `${shakeSlider.value}%`;
+            comfort.set('shake', parseInt(shakeSlider.value));
+        };
+        flashToggle.onchange = () => comfort.set('reduceFlashing', flashToggle.checked);
+
+        // Let arrows and Space drive the sliders and toggles, not the game
+        modal.onkeydown = (e) => {
+            if (e.target.tagName === 'INPUT' && e.code !== 'Escape') e.stopPropagation();
+        };
+
         modal.classList.remove('hidden');
         this.audio.playUIClick();
 
-        closeBtn.onclick = () => {
+        const close = () => {
             modal.classList.add('hidden');
+            window.removeEventListener('keydown', handleEsc);
         };
-
         const handleEsc = (e) => {
-            if (e.code === 'Escape' && !modal.classList.contains('hidden')) {
-                modal.classList.add('hidden');
-                window.removeEventListener('keydown', handleEsc);
-            }
+            if (e.code === 'Escape') close();
         };
+        closeBtn.onclick = close;
         window.addEventListener('keydown', handleEsc);
+    }
+
+    isSettingsOpen() {
+        const modal = document.getElementById('audio-modal');
+        return !!modal && !modal.classList.contains('hidden');
     }
 
     /**
@@ -3774,6 +3802,13 @@ class Game {
     onEnemyDeath(enemy) {
         this.achievements.count('kills', this);
 
+        // Dead enemies leave the list before the 3D renderer sees them,
+        // so their burst has to start here
+        if (this.renderer3d && this.renderer3d.enabled) {
+            this.renderer3d.spawnBurst(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2,
+                enemy.colorVariant.main, 18, 6);
+        }
+
         if (!enemy.elite) return;
         this.achievements.count('elitesKilled', this);
 
@@ -4012,6 +4047,53 @@ class Game {
     }
 
     /**
+     * Feedback for a blade hit. Freeze, shake and sound all scale from the
+     * same weight, so a heavier attack always feels heavier.
+     */
+    bladeImpact(weight, isCrit, killed) {
+        const dir = this.player.facingRight ? 1 : -1;
+        const freeze = [3, 5, 7, 10][weight] + (isCrit ? 2 : 0) + (killed ? 3 : 0);
+        this.triggerHitStop(Math.min(13, freeze));
+
+        const trauma = 0.2 + weight * 0.1 + (isCrit ? 0.1 : 0) + (killed ? 0.12 : 0);
+        this.camera.addImpact(trauma, dir, 0, 3 + weight * 2);
+
+        this.audio.playHit(isCrit, weight);
+
+        // Full-screen flash is reserved for hits that matter
+        if (isCrit || killed || weight >= 2) {
+            this.renderer.flash(isCrit ? '#ffffff' : this.bladeEvolution.getBladeColor(), isCrit ? 0.3 : 0.15);
+        }
+    }
+
+    /**
+     * Shake and shove for the player being hit from sourceX
+     */
+    playerImpact(sourceX, trauma) {
+        const dir = Math.sign((this.player.x + this.player.width / 2) - sourceX) || 1;
+        this.camera.addImpact(trauma, dir, 0, 6);
+        this.player.applyKnockback(sourceX);
+    }
+
+    /**
+     * Turn the boss's requested adds into weak drones (three alive at most)
+     */
+    spawnBossAdds() {
+        const boss = this.boss;
+        if (boss.pendingAdds.length === 0) return;
+        for (const spot of boss.pendingAdds.splice(0)) {
+            if (this.enemies.filter(e => e.active && e.isBossAdd).length >= 3) break;
+            const add = new Enemy(Utils.clamp(spot.x - 18, 40, this.currentRoom.width - 76), spot.y, 'drone');
+            add.isBossAdd = true;
+            add.health = add.maxHealth = 30;
+            add.damage = Math.max(4, Math.floor(boss.damage * 0.4));
+            this.enemies.push(add);
+            this.maxEnemiesInLevel++;
+        }
+        boss.phaseAnnouncement = 'ADDS SPAWNED!';
+    }
+
+    /**
      * Register a kill for the combo chain
      */
     registerComboKill() {
@@ -4132,8 +4214,8 @@ class Game {
      * Update game state
      */
     update(deltaTime) {
-        // Update input state
-        this.input.update();
+        // Update input state (presses made during hit-stop are kept, not lost)
+        this.input.update(this.hitStopFrames > 0);
 
         // Update cutscene if playing
         if (this.cutsceneSystem && this.cutsceneSystem.isPlaying()) {
@@ -4173,6 +4255,7 @@ class Game {
         // while rendering continues. Sells the weight of every hit.
         if (this.hitStopFrames > 0) {
             this.hitStopFrames--;
+            this.camera.updateShake();
             return;
         }
 
@@ -4299,7 +4382,7 @@ class Game {
                             this.triggerHitStop(4);
                             this.audio.onPlayerDamage();
                             this.cycles.applyDamagePenalty();
-                            this.camera.addShake(4, 8);
+                            this.playerImpact(bolt.x - bolt.vx * 4, 0.35);
                             this.renderer.flash(GAME_CONFIG.COLORS.MAGENTA, 0.3);
                             this.breakCombo();
                             this.currentKillStreak = 0;
@@ -4321,7 +4404,7 @@ class Game {
                             this.voiceSystem.onPlayerDamage();
                         }
                         this.cycles.applyDamagePenalty();
-                        this.camera.addShake(5, 10);
+                        this.playerImpact(enemy.x + enemy.width / 2, 0.4);
                         this.renderer.flash(GAME_CONFIG.COLORS.MAGENTA, 0.3);
                         this.currentKillStreak = 0; // Reset kill streak on damage
                         this.breakCombo();
@@ -4379,12 +4462,34 @@ class Game {
                     this.audio.playPlayerHurt();
                     this.triggerHitStop(5);
                     this.cycles.applyDamagePenalty();
-                    this.camera.addShake(8, 15);
+                    this.playerImpact(this.boss.x + this.boss.width / 2, 0.5);
                     this.renderer.flash(GAME_CONFIG.COLORS.MAGENTA, 0.4);
                     this.damageTakenDuringBoss = true; // Track for damageless unlock
                     this.currentKillStreak = 0; // Reset kill streak on damage
                         this.breakCombo();
                     // Check for death immediately after taking damage
+                    if (this.player.health <= 0) {
+                        this.handlePlayerDeath('boss');
+                    }
+                }
+            }
+
+            this.spawnBossAdds();
+
+            // Ground eruptions hurt the player for one frame when they go off
+            for (const zone of this.boss.eruptions) {
+                this.spawnExplosionParticles(zone.x + zone.width / 2, zone.y + zone.height / 2, zone.width / 2);
+                this.camera.addImpact(0.2);
+                if (!this.player.active || !Utils.rectsOverlap(zone, this.player.getBounds())) continue;
+                const actualDamage = this.calculateDamageTaken(this.boss.damage * 0.5);
+                if (actualDamage > 0 && this.player.takeDamage(actualDamage)) {
+                    this.audio.playPlayerHurt();
+                    this.triggerHitStop(5);
+                    this.cycles.applyDamagePenalty();
+                    this.playerImpact(zone.x + zone.width / 2, 0.45);
+                    this.damageTakenDuringBoss = true;
+                    this.currentKillStreak = 0;
+                    this.breakCombo();
                     if (this.player.health <= 0) {
                         this.handlePlayerDeath('boss');
                     }
@@ -4402,7 +4507,7 @@ class Game {
                             this.audio.playPlayerHurt();
                     this.triggerHitStop(5);
                             this.cycles.applyDamagePenalty();
-                            this.camera.addShake(4, 8);
+                            this.playerImpact(proj.x - proj.vx * 4, 0.35);
                             this.damageTakenDuringBoss = true; // Track for damageless unlock
                             this.currentKillStreak = 0; // Reset kill streak on damage
                         this.breakCombo();
@@ -4418,7 +4523,13 @@ class Game {
 
         // Check for boss death
         if (this.boss && !this.boss.active && !this.levelComplete) {
-            // Boss defeated!
+            // Boss defeated! Its summoned drones go down with it
+            for (const e of this.enemies) {
+                if (e.isBossAdd) {
+                    e.active = false;
+                    e._deathHandled = true; // Not a player kill
+                }
+            }
             this.cycles.gain(this.boss.cycleReward);
             this.totalKills++;
             this.achievements.count('bossKills', this);
@@ -4530,8 +4641,11 @@ class Game {
 
             // If didn't click on an interactable, treat as attack
             if (!mouseClickedOnInteractable && this.player && this.player.active) {
-                this.player.attack();
+                this.input.bufferAction('click');
             }
+        }
+        if (this.input.isBuffered('click') && this.player && this.player.active && this.player.attack()) {
+            this.input.consumeBuffer('click');
         }
 
         // Handle keyboard/button interaction (original method)
@@ -4668,27 +4782,34 @@ class Game {
 
         const tier = this.bladeEvolution.getCurrentTier();
 
+        // One swing connects with each target once; the weight of the hit
+        // comes from the charge level
+        const swingId = this.player.swingId;
+        const hit = {
+            weight: this.player.chargeLevel || 0,
+            iframes: Math.max(4, Math.round(20 / (this.player.attackSpeedMult || 1)))
+        };
+
         // Track hits for chain ability
         const hitEnemies = [];
         let totalDamageDealt = 0;
 
         // Check regular enemies
         for (const enemy of this.enemies) {
-            if (!enemy.active || enemy.invincibilityFrames > 0) continue;
+            if (!enemy.active || enemy.invincibilityFrames > 0 || enemy.lastSwingId === swingId) continue;
 
             const enemyBounds = enemy.getBounds();
 
             if (Utils.rectsOverlap(attackBounds, enemyBounds)) {
                 // Hit the enemy with blade damage (pass isCrit for dramatic effects)
-                const killed = enemy.takeDamage(damage, isCrit);
+                enemy.lastSwingId = swingId;
+                hit.dir = Math.sign(enemyBounds.x + enemyBounds.width / 2 - this.player.x - this.player.width / 2);
+                const killed = enemy.takeDamage(damage, isCrit, hit);
                 totalDamageDealt += damage;
                 hitEnemies.push({ enemy, x: enemy.x, y: enemy.y, killed });
 
-                // Hit-stop: brief freeze frames sell the impact
-                this.triggerHitStop(killed ? 5 : (isCrit ? 4 : 2));
-
-                // Play hit sound
-                this.audio.playHit(isCrit);
+                // Hit-stop, camera kick and sound, scaled to the hit
+                this.bladeImpact(hit.weight, isCrit, killed);
 
                 // Crit indicator
                 if (isCrit) {
@@ -4709,6 +4830,7 @@ class Game {
                     const knockDir = Math.sign(enemy.x - this.player.x) || 1;
                     enemy.velocityX = knockDir * 15;
                     enemy.velocityY = -8;
+                    enemy.hitstunFrames = Math.max(enemy.hitstunFrames, 20);
                 }
 
                 // Magic Imbue effects
@@ -4803,9 +4925,6 @@ class Game {
                     this.dropSystem.rollDrops(enemy.x, enemy.y, 'normal');
                 }
 
-                // Visual feedback - use blade color (extra shake for crits)
-                this.camera.addShake(isCrit ? 6 : 3, isCrit ? 10 : 5);
-                this.renderer.flash(isCrit ? '#ffffff' : this.bladeEvolution.getBladeColor(), isCrit ? 0.4 : 0.2);
             }
         }
 
@@ -4839,16 +4958,20 @@ class Game {
         }
 
         // Check boss
-        if (this.boss && this.boss.active && this.boss.invincibilityFrames <= 0) {
+        if (this.boss && this.boss.active && this.boss.invincibilityFrames <= 0 &&
+            !this.boss.isEntering && this.boss.lastSwingId !== swingId) {
             const bossBounds = this.boss.getBounds();
 
             if (Utils.rectsOverlap(attackBounds, bossBounds)) {
                 // Hit the boss with blade damage + upgrade multipliers
                 const bossDamage = Math.floor(20 * bladeMultiplier * upgradeMultiplier);
-                const killed = this.boss.takeDamage(bossDamage);
+                this.boss.lastSwingId = swingId;
+                hit.iframes = Math.max(4, Math.round(hit.iframes * 0.75));
+                const killed = this.boss.takeDamage(bossDamage, hit);
 
-                // Hit-stop: long freeze on a boss kill, tap on a normal hit
-                this.triggerHitStop(killed ? 18 : 2);
+                // Same impact scale as enemies, plus a long freeze on the kill
+                this.bladeImpact(hit.weight, isCrit, killed);
+                if (killed) this.triggerHitStop(18);
 
                 // Weapon ability: Razor bleed on boss (DoT that inherits crit!)
                 const bossWeaponTier = this.weaponSystem.getActiveTierData();
@@ -4871,9 +4994,6 @@ class Game {
                     this.triggerExplosion(this.boss.x, this.boss.y, tier.explosionRadius, bossDamage * tier.explosionDamage);
                 }
 
-                // Visual feedback - use blade color
-                this.camera.addShake(5, 8);
-                this.renderer.flash(this.bladeEvolution.getBladeColor(), 0.3);
             }
         }
 
@@ -5777,8 +5897,9 @@ class Game {
         ctx.font = '16px "Courier New", monospace';
         ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
         ctx.fillText('ESC or P to resume', centerX, centerY + 110);
+        ctx.fillText('O for Settings (sound, screen shake, flashing)', centerX, centerY + 138);
         ctx.fillStyle = GAME_CONFIG.COLORS.MAGENTA;
-        ctx.fillText('M for Main Menu', centerX, centerY + 138);
+        ctx.fillText('M for Main Menu', centerX, centerY + 166);
 
         ctx.restore();
     }

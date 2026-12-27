@@ -512,10 +512,41 @@ class AudioSystem {
     /**
      * Play hit sound
      */
-    playHit(isCrit = false) {
+    playHit(isCrit = false, weight = 0) {
         if (!this.ensureReady()) return;
 
         const now = this.context.currentTime;
+
+        // Contact layer: a short burst of filtered noise. Pitch varies a
+        // little so repeated hits don't sound identical.
+        const vary = 0.9 + Math.random() * 0.2;
+        const crackLength = 0.05 + weight * 0.02;
+        const crack = this.context.createBufferSource();
+        crack.buffer = this.getNoiseBuffer();
+        const crackFilter = this.context.createBiquadFilter();
+        crackFilter.type = 'bandpass';
+        crackFilter.frequency.value = (2200 - weight * 350) * vary;
+        const crackGain = this.context.createGain();
+        crackGain.gain.setValueAtTime(0.25 + weight * 0.05, now);
+        crackGain.gain.exponentialDecayTo(0.01, now + crackLength);
+        crack.connect(crackFilter);
+        crackFilter.connect(crackGain);
+        crackGain.connect(this.sfxGain);
+        crack.start(now, Math.random() * 0.3, crackLength);
+
+        // Weight layer: charged hits add a longer, deeper thud
+        if (weight > 0) {
+            const thud = this.context.createOscillator();
+            thud.frequency.setValueAtTime(90 - weight * 10, now);
+            thud.frequency.exponentialDecayTo(28, now + 0.12 + weight * 0.05);
+            const thudGain = this.context.createGain();
+            thudGain.gain.setValueAtTime(0.15 + weight * 0.1, now);
+            thudGain.gain.exponentialDecayTo(0.01, now + 0.12 + weight * 0.05);
+            thud.connect(thudGain);
+            thudGain.connect(this.sfxGain);
+            thud.start(now);
+            thud.stop(now + 0.12 + weight * 0.05);
+        }
 
         // Impact thump
         const osc = this.context.createOscillator();
@@ -549,6 +580,46 @@ class AudioSystem {
             click.start(now);
             click.stop(now + 0.05);
         }
+    }
+
+    /**
+     * Half a second of white noise, created once and reused
+     */
+    getNoiseBuffer() {
+        if (!this.noiseBuffer) {
+            const length = Math.floor(this.context.sampleRate * 0.5);
+            this.noiseBuffer = this.context.createBuffer(1, length, this.context.sampleRate);
+            const data = this.noiseBuffer.getChannelData(0);
+            for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+        }
+        return this.noiseBuffer;
+    }
+
+    /**
+     * Rising two-note cue: an attack is winding up. Deeper for bosses.
+     */
+    playTelegraph(isBoss = false) {
+        if (!this.ensureReady()) return;
+
+        const now = this.context.currentTime;
+        // Several enemies winding up together should not stack into noise
+        if (now - (this.lastTelegraphTime || -1) < 0.12) return;
+        this.lastTelegraphTime = now;
+
+        const base = isBoss ? 220 : 520;
+        [1, 1.5].forEach((ratio, i) => {
+            const start = now + i * 0.07;
+            const osc = this.context.createOscillator();
+            osc.type = 'triangle';
+            osc.frequency.value = base * ratio;
+            const gain = this.context.createGain();
+            gain.gain.setValueAtTime(isBoss ? 0.22 : 0.14, start);
+            gain.gain.exponentialDecayTo(0.01, start + 0.1);
+            osc.connect(gain);
+            gain.connect(this.sfxGain);
+            osc.start(start);
+            osc.stop(start + 0.1);
+        });
     }
 
     /**

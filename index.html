@@ -18,7 +18,7 @@
     <meta name="twitter:title" content="ITERATION — Die. Learn. Evolve.">
     <meta name="twitter:description" content="A neon roguelike where the simulation learns from every death. Play free in your browser.">
     <meta name="twitter:image" content="https://nsull042790.github.io/Iteration/marketing/og.png">
-    <link rel="stylesheet" href="styles.css?v=20260702a">
+    <link rel="stylesheet" href="styles.css?v=20261227a">
 </head>
 <body>
     <div id="game-container">
@@ -190,8 +190,8 @@
                             <span class="btn-text">LOADOUT</span>
                         </button>
                         <button id="audio-btn" class="dropdown-item">
-                            <span class="btn-icon">🔊</span>
-                            <span class="btn-text">AUDIO</span>
+                            <span class="btn-icon">⚙</span>
+                            <span class="btn-text">SETTINGS</span>
                         </button>
                     </div>
                 </div>
@@ -1076,8 +1076,8 @@
         <div id="audio-modal" class="screen hidden">
             <div class="modal-content audio-content">
                 <div class="modal-header">
-                    <div class="modal-title">AUDIO SETTINGS</div>
-                    <div class="modal-subtitle">// CALIBRATE SOUND SYSTEMS</div>
+                    <div class="modal-title">SETTINGS</div>
+                    <div class="modal-subtitle">// SOUND AND COMFORT</div>
                 </div>
 
                 <div class="audio-settings">
@@ -1118,6 +1118,24 @@
                             <span class="toggle-text">MUTE ALL AUDIO</span>
                         </label>
                     </div>
+
+                    <div class="audio-setting">
+                        <div class="setting-label">
+                            <span class="setting-icon">SCREEN SHAKE</span>
+                        </div>
+                        <div class="slider-container">
+                            <input type="range" id="shake-strength" class="audio-slider" min="0" max="100" step="5" value="100" aria-label="Screen shake strength">
+                            <span class="slider-value" id="shake-strength-value">100%</span>
+                        </div>
+                    </div>
+
+                    <div class="audio-toggle">
+                        <label class="toggle-label">
+                            <input type="checkbox" id="reduce-flashing" class="toggle-input">
+                            <span class="toggle-switch"></span>
+                            <span class="toggle-text">REDUCE FLASHING</span>
+                        </label>
+                    </div>
                 </div>
 
                 <div class="modal-footer">
@@ -1145,16 +1163,17 @@
     </div>
 
     <!-- Core Systems -->
-    <script src="src/utils/helpers.js?v=20260107a"></script>
+    <script src="src/utils/helpers.js?v=20261227a"></script>
     <script src="src/core/constants.js?v=20260107a"></script>
+    <script src="src/systems/comfort.js?v=20261227a"></script>
     <script src="src/core/touch-controls.js?v=20260107a"></script>
-    <script src="src/core/input.js?v=20260107a"></script>
+    <script src="src/core/input.js?v=20261227a"></script>
     <script src="src/core/physics.js?v=20260612a"></script>
-    <script src="src/core/camera.js?v=20260107a"></script>
+    <script src="src/core/camera.js?v=20261227a"></script>
     <script src="src/entities/entity.js?v=20260107a"></script>
-    <script src="src/entities/player.js?v=20260702a"></script>
-    <script src="src/entities/enemy.js?v=20260702a"></script>
-    <script src="src/entities/boss.js?v=20260612b"></script>
+    <script src="src/entities/player.js?v=20261227a"></script>
+    <script src="src/entities/enemy.js?v=20261227a"></script>
+    <script src="src/entities/boss.js?v=20261227a"></script>
     <script src="src/entities/interactable.js?v=20260107a"></script>
     <script src="src/levels/platform.js?v=20260107a"></script>
     <script src="src/levels/room.js?v=20260107a"></script>
@@ -1179,12 +1198,12 @@
     <script src="src/systems/leaderboard-remote.js?v=20260612b"></script>
     <script src="src/systems/leaderboard.js?v=20260702a"></script>
     <script src="src/systems/achievements.js?v=20260702a"></script>
-    <script src="src/systems/audio.js?v=20260107a"></script>
+    <script src="src/systems/audio.js?v=20261227a"></script>
     <script src="src/systems/voice.js?v=20260109a"></script>
     <script src="src/systems/ghosts.js?v=20260108a"></script>
     <script src="src/systems/cutscene.js?v=20260108a"></script>
     <script src="src/ui/hud.js?v=20260702a"></script>
-    <script src="src/core/renderer.js?v=20260611a"></script>
+    <script src="src/core/renderer.js?v=20261227a"></script>
     <!-- Three.js (vendored r147) + post-processing for the 3D renderer -->
     <script src="vendor/three/three.min.js"></script>
     <script src="vendor/three/CopyShader.js"></script>
@@ -1194,8 +1213,8 @@
     <script src="vendor/three/RenderPass.js"></script>
     <script src="vendor/three/ShaderPass.js"></script>
     <script src="vendor/three/UnrealBloomPass.js"></script>
-    <script src="src/core/renderer3d.js?v=20260702a"></script>
-    <script src="src/core/game.js?v=20260702a"></script>
+    <script src="src/core/renderer3d.js?v=20261227a"></script>
+    <script src="src/core/game.js?v=20261227a"></script>
     <script src="main.js?v=20260611a"></script>
 </body>
 </html>
